@@ -1,5 +1,7 @@
 # Optional: Matt Pococks Workflow in der Factory
 
+> ⚠️ **Noch nicht auf GitLab portiert.** Diese Anleitung und `docs/pocock/umbau.patch` beziehen sich auf die frühere GitHub-Version der Factory (`gh`, Pull Requests, GitHub Projects). Der Patch lässt sich auf diesen Stand nicht mehr anwenden. Die Skills von Matt Pocock selbst lassen sich mit GitLab als Issue-Tracker nutzen; der Umbau der Factory-Läufe müsste neu geschrieben werden.
+
 Mit diesem Umbau arbeitet deine Factory nach dem Entwicklungsworkflow von **Matt Pocock** und nutzt seine Skills aus [mattpocock/skills](https://github.com/mattpocock/skills) (MIT-Lizenz). Der bisherige Workflow bleibt erhalten, du schaltest per Konfiguration zwischen beiden um.
 
 > Das ist eine Integration von mir, Matt Pocock ist daran nicht beteiligt. Seine Skills entwickeln sich schnell weiter. Die Factory nutzt deshalb einen festen, getesteten Stand (siehe `image/Dockerfile`).

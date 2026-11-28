@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Ruft die GitLab REST API mit dem Zugang des Jobs auf und gibt die Antwort (JSON) aus.
+# Das Token steht in GITLAB_TOKEN, der Host in GITLAB_HOST (Standard gitlab.com). ":repo" im Pfad wird durch das Projekt ($REPO) ersetzt.
+#
+#   factory-api GET  "projects/:repo/issues/12"
+#   factory-api GET  "projects/:repo/issues?labels=factory&state=opened&per_page=100"
+#   factory-api POST "projects/:repo/issues/12/notes" '{"body":"Text"}'
+#   jq -Rs '{body: .}' < kommentar.md | factory-api POST "projects/:repo/issues/12/notes" @-
+#
+# Der dritte Parameter ist der JSON-Body: direkt als Text, @datei oder @- für Standardeingabe.
+set -euo pipefail
+METHOD="${1:?Aufruf: factory-api METHOD PFAD [JSON | @datei | @-]}"
+ENDPOINT="${2:?Pfad fehlt}"
+BODY="${3:-}"
+: "${GITLAB_TOKEN:?GITLAB_TOKEN fehlt}"
+HOST="${GITLAB_HOST:-gitlab.com}"
+ENC=$(jq -rn --arg r "${REPO:-}" '$r|@uri')
+ENDPOINT="${ENDPOINT//:repo/$ENC}"
+
+ARGS=(-sS --fail-with-body -X "$METHOD")
+if [ -n "$BODY" ]; then ARGS+=(-H "Content-Type: application/json" --data-binary "$BODY"); fi
+# Token über eine Konfigurationsdatei (Prozess-Substitution), damit er nicht in der Prozessliste steht
+curl "${ARGS[@]}" -K <(printf 'header = "PRIVATE-TOKEN: %s"\n' "$GITLAB_TOKEN") "${FACTORY_API_BASE:-https://$HOST/api/v4}/$ENDPOINT"

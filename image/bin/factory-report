@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# Meldet den Stand eines Factory-Jobs an GitHub (Status-Label + bei Bedarf Kommentar).
+# Meldet den Stand eines Factory-Jobs an GitLab (Status-Label + bei Bedarf Kommentar).
 #
 # Phase "Prüfung":  factory-report checking  "<was du prüfst>"
 #                   factory-report approved  "<Ergebnis der Prüfung>"
 #                   factory-report question  "<was du herausgefunden hast>" --question "<Frage mit Optionen>"
 #                   factory-report rejected  "<Grund>" --question "<was der Mensch tun muss>"
 # Phase "Bau":      factory-report architecture | implementing | verifying  "<was du tust>"
-#                   factory-report built     "<Zusammenfassung>" --pr <url> [--body-file <datei>]   (PR offen, Abnahme folgt)
+#                   factory-report built     "<Zusammenfassung>" --pr <mr-url> [--body-file <datei>]   (MR offen, Abnahme folgt)
 #                   factory-report question  "..." --question "..."
-# Phase "Abnahme":  factory-report accepted  "<Zusammenfassung>" --pr <url> --body-file <abnahmebericht>
+# Phase "Abnahme":  factory-report accepted  "<Zusammenfassung>" --pr <mr-url> --body-file <abnahmebericht>
 #                   factory-report rework    "<Zusammenfassung der Befunde>" --body-file <befunde>
-#                   factory-report unresolved "<Zusammenfassung>" --pr <url> --body-file <bericht>   (nur letzte Runde: nicht bestanden, Mensch entscheidet)
+#                   factory-report unresolved "<Zusammenfassung>" --pr <mr-url> --body-file <bericht>   (nur letzte Runde: nicht bestanden, Mensch entscheidet)
 # Immer:            factory-report failed    "<Grund>"
 set -euo pipefail
 
@@ -42,21 +42,31 @@ if [ "${PHASE:-build}" = "accept" ] && { [ "$STATUS" = "checking" ] || { [ "$STA
 fi
 [ -n "$SUMMARY" ] || { echo "Zusammenfassung fehlt" >&2; exit 2; }
 case "$STAGE" in question|rejected) [ -n "$QUESTION" ] || { echo "$STAGE braucht --question" >&2; exit 2; } ;; esac
-case "$STAGE" in built|accepted|review|unresolved) [ -n "$PR_URL" ] || { echo "$STAGE braucht --pr <url>" >&2; exit 2; } ;; esac
+case "$STAGE" in built|accepted|review|unresolved) [ -n "$PR_URL" ] || { echo "$STAGE braucht --pr <mr-url>" >&2; exit 2; } ;; esac
 { [ "$STAGE" = "rework" ] || [ "$STAGE" = "unresolved" ]; } && { [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ] || { echo "rework braucht --body-file mit den Befunden" >&2; exit 2; }; }
 
 : "${REPO:?}" "${ISSUE:?}"
 PHASE="${PHASE:-build}"
 
-# Status-Label tauschen
-CURRENT=$(gh issue view "$ISSUE" -R "$REPO" --json labels --jq '.labels[].name' | grep '^factory:' || true)
-ARGS=(--add-label "factory:$STATUS")
-for L in $CURRENT; do [ "$L" != "factory:$STATUS" ] && ARGS+=(--remove-label "$L"); done
-gh issue edit "$ISSUE" -R "$REPO" "${ARGS[@]}" >/dev/null
+# Status-Label (factory::<status>) und Schritt-Label (factory-step::<schritt>) tauschen
+ISSUE_API="projects/:repo/issues/$ISSUE"
+CURRENT=$(factory-api GET "$ISSUE_API" | jq -r '.labels[]' | grep -E '^factory(-step)?::' || true)
+KEEP=("factory::$STATUS"); ADD="factory::$STATUS"
+[ -n "$STEP" ] && { KEEP+=("factory-step::$STEP"); ADD="$ADD,factory-step::$STEP"; }
+REMOVE=""
+while IFS= read -r L; do
+  [ -z "$L" ] && continue
+  KEEPIT=0; for K in "${KEEP[@]}"; do [ "$L" = "$K" ] && KEEPIT=1; done
+  [ $KEEPIT -eq 0 ] && REMOVE="${REMOVE:+$REMOVE,}$L"
+done <<< "$CURRENT"
+jq -n --arg add "$ADD" --arg rm "$REMOVE" '{add_labels:$add} + (if $rm != "" then {remove_labels:$rm} else {} end)' \
+  | factory-api PUT "$ISSUE_API" @- >/dev/null
 
 MARK="<!-- software-factory:$STATUS:$PHASE -->"
 [ "$STAGE" = "rework" ] && MARK="<!-- software-factory:rework:$PHASE -->"
-comment() { gh issue comment "$ISSUE" -R "$REPO" --body-file - >/dev/null; }
+comment() { jq -Rs '{body: .}' | factory-api POST "$ISSUE_API/notes" @- >/dev/null; }
+# Kommentar am Merge Request (Nummer = letzter Teil der MR-URL)
+mr_comment() { jq -Rs '{body: .}' | factory-api POST "projects/:repo/merge_requests/${PR_URL##*/}/notes" @- >/dev/null; }
 
 case "$STAGE" in
   approved)
@@ -69,22 +79,20 @@ case "$STAGE" in
     { echo "$MARK"; echo "### ⛔ So kann die Factory das nicht umsetzen"; echo; echo "$SUMMARY"; echo; echo "$QUESTION"; echo;
       echo "_Wenn du die Spec angepasst hast, schreib hier einen kurzen Kommentar. Dann prüft die Factory erneut._"; } | comment ;;
   built)
-    { echo "$MARK"; echo "### 🔎 Pull Request erstellt, unabhängige Abnahme folgt: $PR_URL"; echo; echo "$SUMMARY"; } | comment ;;
+    { echo "$MARK"; echo "### 🔎 Merge Request erstellt, unabhängige Abnahme folgt: $PR_URL"; echo; echo "$SUMMARY"; } | comment ;;
   accepted|review)
     REPORT=""; [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ] && REPORT=$(cat "$BODY_FILE")
     { echo "$MARK"; echo "### 👀 Abnahme bestanden, bereit zum Review: $PR_URL"; echo; echo "$SUMMARY";
       [ -n "$REPORT" ] && { echo; echo "$REPORT"; }
       echo; echo "_Review und Merge machst du. Änderungswünsche einfach hier ins Issue schreiben._"; } | comment
     if [ -n "$REPORT" ]; then
-      PR_NR="${PR_URL##*/}"
-      { echo "<!-- software-factory:acceptance -->"; echo "### ✅ Unabhängige Abnahme"; echo; echo "$REPORT"; } | gh pr comment "$PR_NR" -R "$REPO" --body-file - >/dev/null || true
+      { echo "<!-- software-factory:acceptance -->"; echo "### ✅ Unabhängige Abnahme"; echo; echo "$REPORT"; } | mr_comment || true
     fi ;;
   unresolved)
     REPORT=$(cat "$BODY_FILE")
     { echo "$MARK"; echo "### ⚠️ Abnahme nicht bestanden, du entscheidest: $PR_URL"; echo; echo "$SUMMARY"; echo; echo "$REPORT"; echo;
-      echo "_Die Factory hat die Befunde nach mehreren Runden nicht beheben können. Prüf den PR selbst: Änderungswünsche hier ins Issue schreiben, oder PR schließen._"; } | comment
-    PR_NR="${PR_URL##*/}"
-    { echo "<!-- software-factory:acceptance -->"; echo "### ⚠️ Unabhängige Abnahme: nicht bestanden"; echo; echo "$REPORT"; } | gh pr comment "$PR_NR" -R "$REPO" --body-file - >/dev/null || true ;;
+      echo "_Die Factory hat die Befunde nach mehreren Runden nicht beheben können. Prüf den MR selbst: Änderungswünsche hier ins Issue schreiben, oder MR schließen._"; } | comment
+    { echo "<!-- software-factory:acceptance -->"; echo "### ⚠️ Unabhängige Abnahme: nicht bestanden"; echo; echo "$REPORT"; } | mr_comment || true ;;
   rework)
     { echo "$MARK"; echo "### 🔁 Abnahme nicht bestanden, zurück in die Entwicklung"; echo; echo "$SUMMARY"; echo; cat "$BODY_FILE"; } | comment ;;
   failed)

@@ -1,15 +1,10 @@
 # Job-Image: Jeder Factory-Job läuft in einem eigenen Container aus diesem Image.
-# Enthält Claude Code, GitHub CLI, git, Node und einen Chromium für Screenshots/E2E-Tests.
+# Enthält Claude Code, git, curl/jq (für die GitLab-API-Werkzeuge factory-*), Node und einen Chromium für Screenshots/E2E-Tests.
 FROM mcr.microsoft.com/playwright:v1.65.0-noble
 
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update -qq \
- && apt-get install -y -qq --no-install-recommends git jq curl ca-certificates gnupg \
- && install -m 0755 -d /etc/apt/keyrings \
- && curl -fsSL https://cli.github.com/packages/githubcli-archive-keyring.gpg -o /etc/apt/keyrings/githubcli.gpg \
- && chmod go+r /etc/apt/keyrings/githubcli.gpg \
- && echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list \
- && apt-get update -qq && apt-get install -y -qq gh \
+ && apt-get install -y -qq --no-install-recommends git jq curl ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 
 # Playwright als globales Paket (Browser sind im Basis-Image schon vorhanden)

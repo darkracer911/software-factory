@@ -1,6 +1,6 @@
 # Software Factory auf einem Hostinger VPS einrichten
 
-Schritt für Schritt vom leeren Server bis zum ersten Pull Request, den die Factory für dich entwickelt.
+Schritt für Schritt vom leeren Server bis zum ersten Merge Request, den die Factory für dich entwickelt.
 
 > 🚧 **Erste Version, nicht production-ready.** Die Factory ist ein funktionierender Startpunkt zum Ausprobieren und Weiterentwickeln. Lass sie zuerst auf Test-Projekten laufen, bevor du ihr echte Kundenprojekte gibst.
 
@@ -10,8 +10,8 @@ Schritt für Schritt vom leeren Server bis zum ersten Pull Request, den die Fact
 
 - einen Hostinger VPS (empfohlen: **KVM 2** mit 2 CPU-Kernen und 8 GB RAM)
 - ein Claude-Abo (Pro, Max, Team oder Enterprise) **oder** einen Anthropic-API-Key
-- einen GitHub-Account
-- auf deinem Rechner: [Claude Code](https://code.claude.com), `git` und die [GitHub CLI](https://cli.github.com) (`gh`)
+- einen GitLab-Account (gitlab.com oder eine eigene GitLab-Instanz)
+- auf deinem Rechner: [Claude Code](https://code.claude.com), `git`, `curl` und `jq` (die GitLab CLI `glab` ist optional)
 
 ---
 
@@ -44,14 +44,16 @@ Alle Befehle in den Schritten 3 bis 6 führst du **auf dem Server** aus.
 ## 3. Die Factory installieren
 
 ```bash
-git clone https://github.com/AlexPEClub/software-factory.git /opt/software-factory
+git clone https://gitlab.com/DEIN-GITLAB-NAME/software-factory.git /opt/software-factory
 cd /opt/software-factory
 ./setup.sh
 ```
 
-Das Skript installiert Docker, die GitHub CLI und Bun, legt die Konfiguration unter `/etc/software-factory/` an, baut das Image für die Agent-Container und richtet den Runner als Systemdienst ein. Beim ersten Mal dauert das ein paar Minuten.
+(Ersetze die URL durch die deines Factory-Projekts auf GitLab. Es gehört dir: Importiere oder pushe dieses Repo in dein GitLab, siehe Tipp unten.)
 
-> **Tipp:** Willst du später die Verbesserungs-Vorschläge der Factory nutzen (Schritt 11), forke das Repo vorher auf GitHub und klone deinen Fork statt `AlexPEClub/software-factory`. Die Factory erkennt das automatisch.
+Das Skript installiert Docker und Bun, legt die Konfiguration unter `/etc/software-factory/` an, baut das Image für die Agent-Container und richtet den Runner als Systemdienst ein. Beim ersten Mal dauert das ein paar Minuten.
+
+> **Tipp:** Die Verbesserungs-Vorschläge der Factory (Schritt 11) landen als Merge Request in deinem eigenen Factory-Projekt auf GitLab. Lege es deshalb gleich unter deinem Benutzernamen an (Neues Projekt → Repository per URL importieren, oder Repo pushen) und klone von dort. Die Factory erkennt das automatisch.
 
 Am Ende listet es auf, was noch fehlt. Das sind die nächsten drei Schritte. Du kannst `./setup.sh` jederzeit erneut ausführen; schon Installiertes wird übersprungen.
 
@@ -85,15 +87,27 @@ stty -echo; printf "API-Key einfügen, dann Enter und Strg+D: "; K=$(cat | tr -d
 
 Mehr dazu: [Authentication](https://code.claude.com/docs/en/authentication) und [Legal and Compliance](https://code.claude.com/docs/en/legal-and-compliance) in der Claude-Code-Doku. Anthropic kann die Regeln ändern; prüf die Doku, bevor du startest.
 
-## 5. GitHub anmelden
+## 5. GitLab anmelden
 
-```bash
-gh auth login -s project
-```
+Die Factory spricht über die GitLab-API mit einem **Access Token** (kein Browser-Login auf dem Server nötig).
 
-Wähle **GitHub.com**, **HTTPS** und die Anmeldung über den Browser. Du bekommst einen Code angezeigt, den du auf deinem Rechner unter github.com/login/device eingibst.
+1. Erstelle in GitLab ein Token mit dem Scope **`api`**:
+   - **Persönlich:** Profilbild → *Einstellungen* → *Zugriffstoken*. Die Factory handelt dann unter deinem Namen.
+   - **Besser getrennt:** ein eigenes GitLab-Konto für die Factory oder ein *Gruppen-/Projekt-Zugriffstoken* (Rolle **Developer**, Scope `api`). Die Factory handelt dann als Bot und kann nur auf Projekte zugreifen, die du ihr gibst.
+2. Speichere es auf dem Server, ohne dass es im Verlauf landet. Füge den Token ein, drück **Enter** und dann **Strg+D**:
 
-`-s project` gibt der Factory zusätzlich das Recht, dein Kanban-Board (GitHub Projects) zu bearbeiten. Ohne diese Berechtigung kann sie die Karten nicht verschieben.
+   ```bash
+   stty -echo; printf "GitLab-Token einfügen, dann Enter und Strg+D: "; G=$(cat | tr -d '[:space:]'); stty echo; echo; printf 'GITLAB_TOKEN=%s\n' "$G" >> /etc/software-factory/secrets.env && chmod 600 /etc/software-factory/secrets.env && unset G && echo "gespeichert"
+   ```
+
+3. **Eigene GitLab-Instanz?** Trag den Host in `/etc/software-factory/config.json` ein (`"gitlabHost": "gitlab.deine-firma.de"`). Bei gitlab.com ist nichts nötig. Die Instanz muss vom Server und aus den Agent-Containern erreichbar sein.
+4. **Wichtig bei einem Bot- oder Gruppen-Token:** Die Factory nimmt Antworten und Änderungswünsche nur vom eigenen Konto des Tokens und von `allowedUsers` an. Trag deshalb deinen Benutzernamen dort ein:
+
+   ```bash
+   jq '.allowedUsers = ["DEIN-GITLAB-NAME"]' /etc/software-factory/config.json > /tmp/c && mv /tmp/c /etc/software-factory/config.json && chmod 600 /etc/software-factory/config.json
+   ```
+
+Zu dem Token gehört mindestens die Rolle **Developer** im Projekt (Issues bearbeiten, Branches pushen, Merge Requests anlegen). Der Standard-Branch sollte geschützt sein, damit die Factory nicht direkt darauf pushen kann (Einstellungen → Repository → Geschützte Branches: Push *Niemand*, Merge *Maintainer*).
 
 ## 6. Die Factory starten
 
@@ -104,11 +118,11 @@ journalctl -u software-factory -f
 
 In den Logs solltest du `runner:started` sehen. Mit `Strg+C` beendest du die Anzeige, die Factory läuft weiter. Nur die neuesten Einträge zeigt `journalctl -u software-factory -f --since "5 min ago"`.
 
-Noch hat die Factory kein Projekt. Bis du in Schritt 8 eins anbindest, meldet sie jede Minute einen `repo:error` für das Platzhalter-Repo `DEIN-GITHUB-NAME/dein-repo`. Das ist normal.
+Noch hat die Factory kein Projekt. Bis du in Schritt 8 eins anbindest, meldet sie jede Minute einen `repo:error` für das Platzhalter-Projekt `DEIN-GITLAB-NAME/dein-repo`. Das ist normal.
 
 ## 6b. Vorschau mit HTTPS (empfohlen)
 
-Für jeden fertigen Pull Request startet die Factory eine Vorschau der App, mit Passwort geschützt. Damit das Passwort verschlüsselt übertragen wird und der Link auch auf dem Handy ohne Warnung aufgeht, braucht die Vorschau eine Domain. Bei Jahresplänen von Hostinger ist eine Domain gratis dabei; eine Subdomain einer vorhandenen Domain reicht aber auch.
+Für jeden fertigen Merge Request startet die Factory eine Vorschau der App, mit Passwort geschützt. Damit das Passwort verschlüsselt übertragen wird und der Link auch auf dem Handy ohne Warnung aufgeht, braucht die Vorschau eine Domain. Bei Jahresplänen von Hostinger ist eine Domain gratis dabei; eine Subdomain einer vorhandenen Domain reicht aber auch.
 
 1. Leg bei deinem Domain-Anbieter einen **A-Eintrag** an: z. B. `vorschau.deine-domain.de` → IP deines Servers. Bei Hostinger geht das im hPanel unter **Domains → DNS**.
 2. Trag die Subdomain auf dem Server ein und starte die Factory neu:
@@ -132,10 +146,10 @@ Ohne Domain funktioniert die Vorschau auch, dann aber nur über einfaches HTTP m
 
 Ab hier arbeitest du **auf deinem Rechner**. Die Specs schreibst du lokal mit Claude Code; die Factory bekommt nur das fertige Ergebnis.
 
-Klone das Factory-Repo auch lokal und installiere die drei lokalen Skills:
+Klone das Factory-Projekt auch lokal und installiere die drei lokalen Skills:
 
 ```bash
-git clone https://github.com/AlexPEClub/software-factory.git
+git clone https://gitlab.com/DEIN-GITLAB-NAME/software-factory.git
 cd software-factory
 ./scripts/install-local-skills.sh
 ```
@@ -144,13 +158,13 @@ Danach hast du in jedem Projekt diese Befehle in Claude Code (eine laufende Clau
 
 - `/init`: richtet ein Projekt ein (Produktbeschreibung, Stack, Design, Feature-Liste)
 - `/write-spec`: erarbeitet mit dir im Interview die Spezifikation für ein Feature
-- `/to-factory`: übergibt eine fertige Spec als GitHub Issue an die Factory
+- `/to-factory`: übergibt eine fertige Spec als GitLab Issue an die Factory
 
 Die Skills sind Verknüpfungen auf diesen Ordner. Updates holst du dir mit `git pull` darin. **Verschieb oder lösch den Ordner danach nicht**, sonst findet Claude Code die Skills nicht mehr. Hast du ihn doch verschoben, führ `./scripts/install-local-skills.sh` am neuen Ort einfach noch einmal aus.
 
 ## 8. Ein Projekt anbinden
 
-Die Factory arbeitet nur in Repos, die du ihr ausdrücklich gibst. Dabei legt sie die Status-Labels im Repo an, trägt es in ihre Konfiguration ein und erstellt beim ersten Mal das Kanban-Board „Software Factory“ in deinem GitHub-Account.
+Die Factory arbeitet nur in Projekten, die du ihr ausdrücklich gibst. Dabei legt sie die Status-Labels (`factory::…`) im Projekt an und trägt es in ihre Konfiguration ein. Die Spalten des **Issue Boards** (Plan → Issue-Boards) richtet der Runner innerhalb einer Minute selbst ein: eine Spalte pro Status.
 
 ### Neues Projekt (empfohlen)
 
@@ -163,11 +177,19 @@ export FACTORY_SERVER=root@DEINE-SERVER-IP
 
 (Den Pfad zum Skript passt du an den Ort an, an den du die Factory in Schritt 7 geklont hast.)
 
+Dafür braucht das Skript dein GitLab-Token (Scope `api`) in der Umgebung, bei eigener Instanz auch den Host:
+
+```bash
+export GITLAB_TOKEN=glpat-...          # nur in dieser Sitzung, nirgends speichern
+export GITLAB_HOST=gitlab.com          # oder deine eigene Instanz
+export GITLAB_NAMESPACE=deine-gruppe   # optional, Standard: dein Benutzername
+```
+
 Das Skript erledigt drei Dinge auf einmal:
 
-1. Es legt auf GitHub ein privates Repo aus der Vorlage an. Mit `--public` am Ende wird es öffentlich.
-2. Es klont das Repo in den aktuellen Ordner.
-3. Es bindet das Repo per SSH an deine Factory an, inklusive Labels und Board. Den Link zum Board zeigt es am Ende an.
+1. Es legt auf GitLab ein privates Projekt an (mit `--public` am Ende öffentlich) und füllt es mit dem Inhalt der Vorlage (`FACTORY_TEMPLATE`, eine Git-URL).
+2. Es legt das Projekt als Ordner im aktuellen Verzeichnis an.
+3. Es bindet das Projekt per SSH an deine Factory an, inklusive Labels. Den Link zum Board zeigt es am Ende an.
 
 Dann im neuen Projektordner:
 
@@ -175,27 +197,27 @@ Dann im neuen Projektordner:
 2. Starte Claude Code und führe `/init` aus. Claude stellt dir Fragen und legt daraus Produktbeschreibung, Stack, Design-Vorgaben und die Feature-Liste an, inklusive `.factory/setup.json` mit den Befehlen für Installation, Start und Prüfungen.
 3. Prüf das Ergebnis und push es.
 
-### Bestehendes Repo
+### Bestehendes Projekt
 
-Ein Repo, das es schon gibt, bindest du **auf dem Server** an:
+Ein Projekt, das es schon gibt, bindest du **auf dem Server** an (auch Untergruppen: `gruppe/untergruppe/projekt`):
 
 ```bash
 cd /opt/software-factory
-./scripts/add-repo.sh dein-github-name/dein-repo
+./scripts/add-repo.sh dein-gitlab-name/dein-repo
 ```
 
 Führ danach im Projekt auf deinem Rechner ebenfalls `/init` aus, damit die Factory Stack und Prüfbefehle kennt.
 
-Für jedes weitere Projekt wiederholst du einfach einen der beiden Wege. Alle Repos landen auf demselben Board; einen Neustart der Factory brauchst du nicht.
+Für jedes weitere Projekt wiederholst du einfach einen der beiden Wege. Jedes Projekt bekommt sein eigenes Issue Board; einen Neustart der Factory brauchst du nicht.
 
 ## 9. Die erste Aufgabe übergeben
 
 1. In Claude Code: `/write-spec`. Claude arbeitet die Spec im Interview mit dir aus und legt sie unter `features/PROJ-1-name/spec.md` ab.
 2. Lies die Spec durch. **Die Spec ist der Vertrag:** Die Factory entwickelt genau das, was drinsteht, und ändert sie nie.
 3. Commit und push.
-4. `/to-factory`. Das legt ein GitHub Issue mit dem Label `factory` an, das auf die Spec zeigt.
+4. `/to-factory`. Das legt ein GitLab Issue mit dem Label `factory` an, das auf die Spec zeigt.
 
-Innerhalb einer Minute übernimmt die Factory. Den Fortschritt siehst du auf dem Board:
+Innerhalb einer Minute übernimmt die Factory. Den Fortschritt siehst du auf dem Issue Board des Projekts (und am Label `factory::…` am Issue):
 
 | Status | Was passiert | Was du tust |
 |---|---|---|
@@ -205,8 +227,8 @@ Innerhalb einer Minute übernimmt die Factory. Den Fortschritt siehst du auf dem
 | **Abgelehnt** | So nicht umsetzbar | Spec überarbeiten, pushen, im Issue kommentieren |
 | **Freigegeben** | Wartet auf einen freien Platz | – |
 | **In Arbeit** | Ein zweiter Agent entwickelt: Architektur, Umsetzung, Tests | – |
-| **Abnahme** | Ein dritter, unabhängiger Agent testet die Szenarien im Browser. Der Entwickler-Agent hat sie nie gesehen. Findet er Fehler, geht es zurück in die Arbeit (höchstens zweimal). Ist es danach immer noch nicht bestanden, landet der PR mit dem deutlichen Hinweis „Abnahme nicht bestanden“ bei dir | – |
-| **Review** | Pull Request mit Belegen und Vorschau ist fertig | Prüfen und mergen |
+| **Abnahme** | Ein dritter, unabhängiger Agent testet die Szenarien im Browser. Der Entwickler-Agent hat sie nie gesehen. Findet er Fehler, geht es zurück in die Arbeit (höchstens zweimal). Ist es danach immer noch nicht bestanden, landet der MR mit dem deutlichen Hinweis „Abnahme nicht bestanden“ bei dir | – |
+| **Review** | Merge Request mit Belegen und Vorschau ist fertig | Prüfen und mergen |
 | **Fertig** | Gemergt | – |
 | **Fehlgeschlagen** | Technisch hängen geblieben | Im Issue kommentieren, dann versucht die Factory es erneut |
 
@@ -216,19 +238,19 @@ Bei jeder Rückfrage, Ablehnung oder Fehlermeldung genügt ein Kommentar im Issu
 
 ## 10. Ergebnis prüfen und mergen
 
-Im Pull Request findest du, was umgesetzt wurde, jedes Akzeptanzkriterium mit Ergebnis, die Annahmen der Factory, die Ergebnisse der Prüfungen, Screenshots und den Bericht der Abnahme. Ganz unten steht eine Einschätzung: „Sicher“ oder „Bitte genau prüfen“.
+Im Merge Request findest du, was umgesetzt wurde, jedes Akzeptanzkriterium mit Ergebnis, die Annahmen der Factory, die Ergebnisse der Prüfungen, Screenshots und den Bericht der Abnahme. Ganz unten steht eine Einschätzung: „Sicher“ oder „Bitte genau prüfen“.
 
-**Vorschau:** Für jeden Pull Request startet die Factory die App auf deinem Server. Den Link postet sie als Kommentar, z. B. `https://vorschau.deine-domain.de:4001` (mit Domain, siehe Schritt 6b) oder `http://DEINE-SERVER-IP:4001` (ohne). Login: Nutzer `factory`, das Passwort steht auf dem Server:
+**Vorschau:** Für jeden Merge Request startet die Factory die App auf deinem Server. Den Link postet sie als Kommentar, z. B. `https://vorschau.deine-domain.de:4001` (mit Domain, siehe Schritt 6b) oder `http://DEINE-SERVER-IP:4001` (ohne). Login: Nutzer `factory`, das Passwort steht auf dem Server:
 
 ```bash
 jq -r .preview.password /etc/software-factory/config.json
 ```
 
-Standardmäßig läuft eine Vorschau gleichzeitig (`preview.max`). Nach Merge oder Schließen des Pull Requests wird sie entfernt. Die Vorschau bekommt keine Zugangsdaten: Der Code der App kann weder auf GitHub noch auf Claude zugreifen.
+Standardmäßig läuft eine Vorschau gleichzeitig (`preview.max`). Nach Merge oder Schließen des Merge Requests wird sie entfernt. Die Vorschau bekommt keine Zugangsdaten: Der Code der App kann weder auf GitLab noch auf Claude zugreifen.
 
 > Ohne Domain läuft die Vorschau über einfaches HTTP. Das Passwort hält Zufallsbesucher fern, wird aber unverschlüsselt übertragen. Richte deshalb am besten HTTPS ein (Schritt 6b) und zeig über die Vorschau keine echten Kundendaten.
 
-Gefällt dir etwas nicht, schreib es ins Issue. Die Factory arbeitet dann am selben Pull Request weiter. Passt alles, mergst du. **Gemergt wird immer von dir, nie von der Factory.**
+Gefällt dir etwas nicht, schreib es ins Issue. Die Factory arbeitet dann am selben Merge Request weiter. Passt alles, mergst du. **Gemergt wird immer von dir, nie von der Factory.**
 
 ## 11. Messen und verbessern
 
@@ -248,15 +270,15 @@ Du siehst unter anderem die Laufzeit pro Aufgabe, wie oft die Prüfung zurückfr
 factory-improve
 ```
 
-Ein Agent schaut sich Metriken, Rückfragen, Abnahme-Befunde und deine Änderungswünsche an. Findet er ein Muster mit mindestens zwei Belegen, öffnet er einen Pull Request in **deiner Kopie** des Factory-Repos (`factoryRepo` in der Konfiguration). Sonst legt er ein Issue mit der Auswertung an. Sinnvoll wird das ab etwa 20 Läufen.
+Ein Agent schaut sich Metriken, Rückfragen, Abnahme-Befunde und deine Änderungswünsche an. Findet er ein Muster mit mindestens zwei Belegen, öffnet er einen Merge Request in **deinem** Factory-Projekt (`factoryRepo` in der Konfiguration). Sonst legt er ein Issue mit der Auswertung an. Sinnvoll wird das ab etwa 20 Läufen.
 
-Hast du einen Verbesserungs-PR gemergt, holst du die neue Version auf den Server:
+Hast du einen Verbesserungs-MR gemergt, holst du die neue Version auf den Server:
 
 ```bash
 factory-rollout
 ```
 
-> Damit Verbesserungs-PRs bei dir landen, brauchst du eine eigene Kopie: Hast du auf dem Server deinen Fork geklont (Tipp in Schritt 3), trägt `add-repo.sh` ihn automatisch als `factoryRepo` ein. Sonst kannst du ihn später in `/etc/software-factory/config.json` eintragen.
+> Damit Verbesserungs-MRs bei dir landen, brauchst du ein eigenes Factory-Projekt: Hast du auf dem Server dein Projekt unter deinem Benutzernamen geklont (Tipp in Schritt 3), trägt `add-repo.sh` es automatisch als `factoryRepo` ein. Sonst kannst du ihn später in `/etc/software-factory/config.json` eintragen.
 
 ## 12. Einstellungen
 
@@ -264,13 +286,15 @@ Die Konfiguration liegt in `/etc/software-factory/config.json`. Die wichtigsten 
 
 | Feld | Standard | Bedeutung |
 |---|---|---|
-| `maxParallel` | `2` | Wie viele Agent-Läufe gleichzeitig laufen (Prüfung, Entwicklung, Abnahme, Verbesserung), über alle Repos zusammen |
+| `maxParallel` | `2` | Wie viele Agent-Läufe gleichzeitig laufen (Prüfung, Entwicklung, Abnahme, Verbesserung), über alle Projekte zusammen |
 | `model` | `opus` | Modell für alle Agents |
 | `jobTimeoutMinutes` | `90` | Danach wird ein Lauf abgebrochen |
 | `containerMemory` | `3g` | Arbeitsspeicher pro Agent-Container |
 | `preview.max` | `1` | Gleichzeitige Vorschauen |
 | `preview.domain` | leer | Subdomain für HTTPS-Vorschauen (Schritt 6b) |
-| `allowedUsers` | `[]` | Weitere GitHub-Nutzer, deren Antworten und Änderungswünsche die Factory annimmt. Dein eigener Login zählt immer |
+| `allowedUsers` | `[]` | Weitere GitLab-Benutzernamen, deren Antworten und Änderungswünsche die Factory annimmt. Das Konto des Tokens zählt immer (bei einem Bot-Token also dich selbst eintragen) |
+| `gitlabHost` | `gitlab.com` | Host deiner GitLab-Instanz |
+| `board` | `true` | Issue Board mit einer Spalte pro Status einrichten |
 | `improve.everyDays` | `0` (aus) | Automatischer Verbesserungs-Lauf alle X Tage. Sonst nur mit `factory-improve` |
 
 Nach Änderungen: `systemctl restart software-factory`.
@@ -291,18 +315,20 @@ Der Standard `maxParallel: 2` passt zum KVM 2: zwei Läufe mit je bis zu 3 GB pl
   Alternativ geht das auch über die Firewall im hPanel.
 - **SSH-Key statt Passwort:** Hinterlege im hPanel deinen SSH-Key und schalte danach die Passwort-Anmeldung ab.
 - **Zugangsdaten:** Token und Vorschau-Passwort liegen nur in `/etc/software-factory/` (nur für root lesbar). Teil diese Dateien nie und häng sie nie an ein Issue.
-- **Wer darf mitreden:** Die Factory nimmt Antworten und Änderungswünsche nur von dir an (und von Personen unter `allowedUsers`). Kommentare anderer ignoriert sie und zeigt sie dem Agent nicht. Aufgaben einstellen kann jeder, der im Repo Labels setzen darf. Bind trotzdem zuerst private Repos an.
+- **Wer darf mitreden:** Die Factory nimmt Antworten und Änderungswünsche nur von dir an (und von Personen unter `allowedUsers`). Kommentare anderer ignoriert sie und zeigt sie dem Agent nicht. Aufgaben einstellen kann jeder, der im Projekt Labels setzen darf. Bind trotzdem zuerst private Projekte an.
 
 ## 14. Wenn etwas hakt
 
 | Problem | Lösung |
 |---|---|
-| Nichts passiert nach `/to-factory` | `journalctl -u software-factory -f` ansehen. Hat das Issue das Label `factory`? Ist das Repo mit `add-repo.sh` angebunden? |
+| Nichts passiert nach `/to-factory` | `journalctl -u software-factory -f` ansehen. Hat das Issue das Label `factory`? Ist das Projekt mit `add-repo.sh` angebunden? |
 | `config:error … Weder CLAUDE_CODE_OAUTH_TOKEN noch ANTHROPIC_API_KEY` | Schritt 4 wiederholen, dann `systemctl restart software-factory` |
+| `config:error … GITLAB_TOKEN` oder `401` in den Logs | Token fehlt, ist abgelaufen oder hat nicht den Scope `api` (Schritt 5) |
+| `repo:error … 404` | Der Token-Nutzer hat keinen Zugriff auf das Projekt (mindestens Developer) oder der Pfad stimmt nicht |
 | Beim Token-Einfügen landet ein Teil als Befehl in der Shell | Der Token wurde umgebrochen. `history -c` ausführen (löscht den Rest aus dem Verlauf), dann Schritt 4 mit Strg+D wiederholen |
-| `board:error` in den Logs | `gh auth refresh -s project`, dann `systemctl restart software-factory` |
+| `board:error` in den Logs | Der Token braucht Rolle Developer oder höher im Projekt. Das Board ist optional (`"board": false`), die Factory läuft auch ohne |
 | Status **Fehlgeschlagen** | Der Fehler steht als Kommentar im Issue. Ursache beheben, dann im Issue kommentieren |
-| Vorschau lädt nicht | Nach jedem neuen Stand braucht sie 1–2 Minuten. Ist schon eine Vorschau aktiv (`preview.max`), bekommt der PR keine weitere. Mit Domain: Zeigt die Subdomain auf den Server und sind Port 80 und 443 offen? |
+| Vorschau lädt nicht | Nach jedem neuen Stand braucht sie 1–2 Minuten. Ist schon eine Vorschau aktiv (`preview.max`), bekommt der MR keine weitere. Mit Domain: Zeigt die Subdomain auf den Server und sind Port 80 und 443 offen? |
 | Claude-Limit erreicht | Die Läufe schlagen fehl, bis dein Limit zurückgesetzt ist. `maxParallel` senken oder auf API-Key umsteigen |
 | Neue Version der Factory holen | `factory-rollout` |
 
@@ -312,4 +338,4 @@ Der Standard `maxParallel: 2` passt zum KVM 2: zwei Läufe mit je bis zu 3 GB pl
 - Sie mergt nie selbst.
 - Sie rät nicht bei Unklarheiten, sondern fragt im Issue nach.
 - Sie meldet nie „bestanden“, wenn die Checks nicht grün sind oder ein Testszenario durchfällt.
-- Sie arbeitet nur in Repos, die du mit `add-repo.sh` angebunden hast.
+- Sie arbeitet nur in Projekten, die du mit `add-repo.sh` angebunden hast.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Startet einen Factory-Job: Repo holen, Branch auschecken, Claude Code mit Playbook laufen lassen.
-# Erwartet: REPO, ISSUE, BRANCH, MODEL, WORKFLOW, GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY)
+# Erwartet: REPO (GitLab-Projektpfad), ISSUE, BRANCH, MODEL, WORKFLOW, GITLAB_TOKEN, GITLAB_HOST, CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY)
 # und /work/prompt.md (vom Runner geschrieben).
 set -euo pipefail
 
@@ -17,21 +17,17 @@ if [ -d "/factory/workflows/$WORKFLOW/skills" ]; then
   cp -r "/factory/workflows/$WORKFLOW/skills/." "$HOME/.claude/skills/"
 fi
 
-gh auth setup-git >/dev/null
-GH_LOGIN=$(gh api user --jq .login)
-GH_ID=$(gh api user --jq .id)
-git config --global user.name "$GH_LOGIN (Software Factory)"
-git config --global user.email "${GH_ID}+${GH_LOGIN}@users.noreply.github.com"
-git config --global init.defaultBranch main
+export GITLAB_HOST="${GITLAB_HOST:-gitlab.com}"
+factory-git-setup --identity
 
 cd /work
 if [ ! -d repo/.git ]; then
   log "Klone $REPO"
-  gh repo clone "$REPO" repo -- --quiet
+  git clone --quiet "https://$GITLAB_HOST/$REPO.git" repo
 fi
 cd repo
 git fetch --quiet origin
-DEFAULT_BRANCH=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name)
+DEFAULT_BRANCH=$(factory-api GET "projects/:repo" | jq -r .default_branch)
 if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
   git checkout --quiet -B "$BRANCH" "origin/$BRANCH"
   # Die Abnahme startet immer mit genau dem gepushten Stand, ohne Reste früherer Läufe

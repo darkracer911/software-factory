@@ -1,6 +1,7 @@
 // Software Factory – Runner
-// Läuft dauerhaft auf dem Server. Holt GitHub Issues mit dem Label "factory",
+// Läuft dauerhaft auf dem Server. Holt GitLab Issues mit dem Label "factory",
 // startet pro Issue einen Docker-Container mit Claude Code und hält Labels und Board aktuell.
+// Spricht direkt mit der GitLab REST API (kein CLI nötig). Zugang: GITLAB_TOKEN (+ optional GITLAB_HOST).
 // Er schreibt selbst nie Code. Das macht der Agent im Container.
 
 import {
@@ -23,14 +24,17 @@ export type Config = {
   containerMemory: string;
   /** Wie oft die Abnahme zurück in die Entwicklung geben darf. Danach entscheidet der Mensch. */
   maxReworks: number;
-  /** GitHub-Nutzer, deren Kommentare die Factory als Antwort oder Änderungswunsch annimmt (zusätzlich zum eigenen Login) */
+  /** GitLab-Nutzer (Benutzernamen), deren Kommentare die Factory als Antwort oder Änderungswunsch annimmt (zusätzlich zum eigenen Login) */
   allowedUsers?: string[];
-  project?: { owner: string; number: number };
-  /** Factory-Repo, in dem der Verbesserungs-Lauf Vorschläge als Pull Request öffnet */
+  /** GitLab-Host, z. B. "gitlab.example.com" bei Self-Managed. Standard: GITLAB_HOST oder gitlab.com */
+  gitlabHost?: string;
+  /** Issue Board pro Projekt mit einer Spalte pro Status einrichten. Standard: an */
+  board?: boolean;
+  /** Factory-Repo, in dem der Verbesserungs-Lauf Vorschläge als Merge Request öffnet */
   factoryRepo?: string;
   /** Verbesserungs-Lauf automatisch alle X Tage (zusätzlich zu `factory-improve`). Standard: aus */
   improve?: { everyDays?: number };
-  /** Vorschau pro PR mit Passwortschutz (Nutzer "factory"). Mit domain über HTTPS, sonst http://<host>:<4000+slot> */
+  /** Vorschau pro MR mit Passwortschutz (Nutzer "factory"). Mit domain über HTTPS, sonst http://<host>:<4000+slot> */
   preview?: { host: string; domain?: string; password: string; max?: number; memory?: string };
 };
 
@@ -42,27 +46,24 @@ type Mode = "new" | "answer" | "change-request" | "retry" | "rework";
 
 const CONFIG_PATH = process.env.FACTORY_CONFIG ?? "/etc/software-factory/config.json";
 const MARK = "<!-- software-factory:";
-// Status eines Issues (Label factory:<status>) und die Spalte dazu auf dem Board
+// Status eines Issues (Scoped Label factory::<status>) und die Spalte dazu auf dem Issue Board
+const STATUS_PREFIX = "factory::";
+const STEP_PREFIX = "factory-step::";
 const STATUS: Record<string, { name: string; color: string; description: string }> = {
-  new: { name: "Neu", color: "GRAY", description: "Angelegt, die Factory hat es noch nicht geprüft" },
-  checking: { name: "In Prüfung", color: "BLUE", description: "Die Factory prüft Spec bzw. Bug-Beschreibung" },
-  question: { name: "Rückfrage", color: "YELLOW", description: "Die Factory braucht eine Antwort von dir" },
-  rejected: { name: "Abgelehnt", color: "RED", description: "So nicht baubar, die Spec muss überarbeitet werden" },
-  approved: { name: "Freigegeben", color: "PURPLE", description: "Prüfung bestanden, wartet auf einen freien Platz" },
-  working: { name: "In Arbeit", color: "ORANGE", description: "Architektur, Umsetzung, Tests" },
-  accepting: { name: "Abnahme", color: "BLUE", description: "Ein unabhängiger Agent testet den Pull Request" },
-  review: { name: "Review", color: "PINK", description: "PR und Vorschau sind bereit, du bist dran" },
-  done: { name: "Fertig", color: "GREEN", description: "Gemergt" },
-  failed: { name: "Fehlgeschlagen", color: "RED", description: "Technisch hängen geblieben, Kommentar startet neuen Versuch" },
+  new: { name: "Neu", color: "#6B7280", description: "Angelegt, die Factory hat es noch nicht geprüft" },
+  checking: { name: "In Prüfung", color: "#3B82F6", description: "Die Factory prüft Spec bzw. Bug-Beschreibung" },
+  question: { name: "Rückfrage", color: "#EAB308", description: "Die Factory braucht eine Antwort von dir" },
+  rejected: { name: "Abgelehnt", color: "#DC2626", description: "So nicht baubar, die Spec muss überarbeitet werden" },
+  approved: { name: "Freigegeben", color: "#8B5CF6", description: "Prüfung bestanden, wartet auf einen freien Platz" },
+  working: { name: "In Arbeit", color: "#F97316", description: "Architektur, Umsetzung, Tests" },
+  accepting: { name: "Abnahme", color: "#2563EB", description: "Ein unabhängiger Agent testet den Merge Request" },
+  review: { name: "Review", color: "#EC4899", description: "MR und Vorschau sind bereit, du bist dran" },
+  done: { name: "Fertig", color: "#16A34A", description: "Gemergt" },
+  failed: { name: "Fehlgeschlagen", color: "#DC2626", description: "Technisch hängen geblieben, Kommentar startet neuen Versuch" },
 };
 const STEPS: Record<string, string> = { architecture: "Architektur", implementing: "Umsetzung", verifying: "Tests" };
-// Alte Labels (vor dem neuen Status-Modell) → neue
-const LEGACY: Record<string, string> = {
-  queued: "new", triage: "checking", investigating: "working", implementing: "working",
-  verifying: "working", pr: "review", waiting: "question",
-};
 let CONTAINER_UID = 1001; // Nutzer im Job-Image, wird beim Start aus dem Image gelesen
-/** GitHub-Login, unter dem die Factory kommentiert. Nur Marker dieses Logins zählen als Factory-Zustand. */
+/** GitLab-Benutzername, unter dem die Factory kommentiert. Nur Marker dieses Nutzers zählen als Factory-Zustand. */
 let FACTORY_LOGIN = "";
 export const setFactoryLogin = (login: string) => { FACTORY_LOGIN = login; };
 
@@ -75,7 +76,7 @@ export function loadConfig(path = CONFIG_PATH): Config {
   return {
     label: "factory", maxParallel: 2, model: "opus", workflow: "starter-kit", pollSeconds: 60,
     jobTimeoutMinutes: 90, image: "software-factory-job:latest", dataDir: "/var/lib/software-factory",
-    containerMemory: "3g", maxReworks: 2, ...c,
+    containerMemory: "3g", maxReworks: 2, board: true, ...c,
   };
 }
 
@@ -95,8 +96,45 @@ async function run(cmd: string[], opts: { input?: string; env?: Record<string, s
   if (code !== 0) throw new Error(`${cmd.slice(0, 3).join(" ")}: ${err.trim() || out.trim()}`);
   return out;
 }
-const gh = (args: string[], input?: string) => run(["gh", ...args], { input });
 const docker = (args: string[], env?: Record<string, string>, timeoutMs?: number) => run(["docker", ...args], { env, timeoutMs });
+
+// ---------- GitLab REST API ----------
+
+let GITLAB_HOST = (process.env.GITLAB_HOST || "gitlab.com").replace(/^https?:\/\//, "").replace(/\/+$/, "");
+export const setGitlabHost = (host: string) => { GITLAB_HOST = host.replace(/^https?:\/\//, "").replace(/\/+$/, ""); };
+/** Projektpfad ("gruppe/untergruppe/projekt") für URLs der API */
+const P = (repo: string) => encodeURIComponent(repo);
+/** Dateiname für Ordner und Zustandsdateien: Pfad-Trenner ersetzen (auch bei Untergruppen) */
+const slug = (repo: string) => repo.replaceAll("/", "__");
+
+async function apiRaw(method: string, path: string, body?: unknown): Promise<Response> {
+  const token = process.env.GITLAB_TOKEN;
+  if (!token) throw new Error("GITLAB_TOKEN ist nicht gesetzt");
+  const res = await fetch(`https://${GITLAB_HOST}/api/v4/${path}`, {
+    method,
+    headers: { "PRIVATE-TOKEN": token, ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok) throw new Error(`GitLab ${method} ${path.split("?")[0]}: ${res.status} ${(await res.text()).slice(0, 300)}`);
+  return res;
+}
+async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
+  const res = await apiRaw(method, path, body);
+  const text = await res.text();
+  return (text ? JSON.parse(text) : null) as T;
+}
+/** Alle Seiten einer Listen-Abfrage (je 100 Einträge, höchstens 20 Seiten) */
+async function apiList<T = any>(path: string): Promise<T[]> {
+  const out: T[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const res = await apiRaw("GET", `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
+    const items = (await res.json()) as T[];
+    out.push(...items);
+    if (items.length < 100 || !res.headers.get("x-next-page")) break;
+  }
+  return out;
+}
 
 // ---------- Dateien aus Job-Ordnern ----------
 // Der Container kann in seinem Job-Ordner beliebige Dateien anlegen, auch Symlinks auf Dateien des Servers.
@@ -133,18 +171,19 @@ const readJobJson = (path: string, maxBytes = 200_000): any => {
   try { return JSON.parse(readJobFile(path, maxBytes) ?? ""); } catch { return null; }
 };
 
-/** Entfernt Zugangsdaten aus Texten, bevor sie öffentlich in GitHub landen. */
+/** Entfernt Zugangsdaten aus Texten, bevor sie in GitLab landen. */
 export function redact(text: string): string {
   return text
     .replace(/sk-ant-[A-Za-z0-9_-]+/g, "[Zugangsdaten entfernt]")
-    .replace(/\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g, "[Zugangsdaten entfernt]")
-    .replace(/(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GH_TOKEN|GITHUB_TOKEN)=\S+/g, "$1=[entfernt]");
+    .replace(/\b(gl[a-z]{1,4}t-[A-Za-z0-9_-]{16,}|glpat-[A-Za-z0-9_-]{16,})/g, "[Zugangsdaten entfernt]")
+    .replace(/\/\/[^\s/:@]+:[^\s/@]+@/g, "//[Zugangsdaten entfernt]@")
+    .replace(/(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY|GITLAB_TOKEN|GL_TOKEN|PRIVATE-TOKEN)[=:] ?\S+/g, "$1=[entfernt]");
 }
 
 // ---------- Dauerhafter Zustand pro Issue (nur für den Runner) ----------
 
 type IssueState = { lostRetries?: number };
-const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${repo.replace("/", "__")}__${n}.json`);
+const stateFile = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "state", `${slug(repo)}__${n}.json`);
 function getState(cfg: Config, repo: string, n: number): IssueState {
   try { return JSON.parse(readFileSync(stateFile(cfg, repo, n), "utf8")); } catch { return {}; }
 }
@@ -153,20 +192,44 @@ function setState(cfg: Config, repo: string, n: number, s: IssueState) {
   writeFileSync(stateFile(cfg, repo, n), JSON.stringify(s));
 }
 
-// ---------- GitHub ----------
+// ---------- GitLab: Issues, Labels, Merge Requests ----------
 
+const labelNames = (issue: { labels: { name: string }[] }) => issue.labels.map((l) => l.name);
 const stageOf = (issue: { labels: { name: string }[] }) =>
-  issue.labels.map((l) => l.name).find((n) => n.startsWith("factory:"))?.slice("factory:".length);
+  labelNames(issue).find((n) => n.startsWith(STATUS_PREFIX))?.slice(STATUS_PREFIX.length);
+
+/** Kommentare (Notes) eines Issues oder Merge Requests ohne System-Meldungen, älteste zuerst. */
+async function fetchComments(repo: string, kind: "issues" | "merge_requests", iid: number): Promise<Comment[]> {
+  const notes = await apiList<any>(`projects/${P(repo)}/${kind}/${iid}/notes?sort=asc&order_by=created_at`);
+  return notes.filter((n) => !n.system).map((n) => ({ author: n.author?.username ? { login: n.author.username } : null, body: n.body ?? "", createdAt: n.created_at }));
+}
+async function toIssue(repo: string, raw: any): Promise<Issue> {
+  return {
+    number: raw.iid, title: raw.title, body: raw.description ?? "", url: raw.web_url,
+    labels: (raw.labels ?? []).map((name: string) => ({ name })),
+    comments: await fetchComments(repo, "issues", raw.iid),
+  };
+}
+async function getIssue(repo: string, n: number): Promise<Issue> {
+  return toIssue(repo, await api("GET", `projects/${P(repo)}/issues/${n}`));
+}
+async function listIssues(repo: string, query: string): Promise<Issue[]> {
+  const raw = await apiList<any>(`projects/${P(repo)}/issues?${query}`);
+  const out: Issue[] = [];
+  for (const r of raw) out.push(await toIssue(repo, r));
+  return out;
+}
 
 async function setStage(repo: string, issue: Issue, stage: string) {
-  const args = ["issue", "edit", String(issue.number), "-R", repo, "--add-label", `factory:${stage}`];
-  for (const l of issue.labels) if (l.name.startsWith("factory:") && l.name !== `factory:${stage}`) args.push("--remove-label", l.name);
-  await gh(args);
-  issue.labels = issue.labels.filter((l) => !l.name.startsWith("factory:")).concat({ name: `factory:${stage}` });
+  const target = `${STATUS_PREFIX}${stage}`;
+  // Status-Label und Schritt-Label tauschen. Der Schritt gehört nur zu "In Arbeit" und wird dort vom Agenten gesetzt.
+  const remove = labelNames(issue).filter((n) => (n.startsWith(STATUS_PREFIX) && n !== target) || (stage !== "working" && n.startsWith(STEP_PREFIX)));
+  await api("PUT", `projects/${P(repo)}/issues/${issue.number}`, { add_labels: target, ...(remove.length ? { remove_labels: remove.join(",") } : {}) });
+  issue.labels = issue.labels.filter((l) => !remove.includes(l.name) && l.name !== target).concat({ name: target });
 }
 
 async function comment(repo: string, n: number, stage: string, text: string) {
-  await gh(["issue", "comment", String(n), "-R", repo, "--body-file", "-"], `${MARK}${stage} -->\n${text}`);
+  await api("POST", `projects/${P(repo)}/issues/${n}/notes`, { body: `${MARK}${stage} -->\n${text}` });
 }
 
 const loginOf = (c: Comment) => c.author?.login ?? "";
@@ -203,82 +266,55 @@ export function humanCommentsSinceFactory(cfg: Config, issue: Issue): Comment[] 
   return issue.comments.slice(last + 1).filter((c) => !c.body.includes(MARK) && isTrusted(cfg, loginOf(c)));
 }
 
-async function findPr(repo: string, n: number, state: "open" | "merged" | "all") {
-  const prs = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${n}`, "--state", state, "--json", "number,url,state"]));
-  return prs[0] as { number: number; url: string; state: string } | undefined;
+type MergeRequest = { number: number; url: string; state: string; sha: string };
+async function findPr(repo: string, n: number, state: "open" | "merged" | "all"): Promise<MergeRequest | undefined> {
+  const gl = state === "open" ? "opened" : state;
+  const mrs = await api<any[]>("GET", `projects/${P(repo)}/merge_requests?source_branch=${encodeURIComponent(`factory/${n}`)}&state=${gl}&order_by=created_at&sort=desc`);
+  const mr = mrs[0];
+  return mr ? { number: mr.iid, url: mr.web_url, state: mr.state, sha: mr.sha } : undefined;
 }
+/** Nummer (iid) eines Merge Requests aus seiner URL */
+const mrIid = (url: string) => Number(url.match(/\/merge_requests\/(\d+)/)?.[1] ?? NaN);
 
-// ---------- Board (GitHub Projects, optional) ----------
-// Spalten = Standardfeld "Status" des Boards. Zusatzfeld "Schritt" zeigt bei "In Arbeit" den genauen Schritt.
+// ---------- Issue Board (optional) ----------
+// Spalten = Status-Labels. GitLab legt für jedes Label eine Spalte auf dem Board des Projekts an.
+// Der genaue Schritt bei "In Arbeit" steht als Label factory-step::<schritt> auf der Karte.
 
-type BoardField = { id: string; options: Record<string, string> };
-let board: { id: string; status: BoardField; step: BoardField } | null = null;
-const boardItems = new Map<string, { itemId: string; key?: string }>();
+const boardReady = new Set<string>();
 
-async function fieldList(owner: string, number: number) {
-  return JSON.parse(await gh(["project", "field-list", String(number), "--owner", owner, "--format", "json"])).fields as any[];
-}
-const toField = (f: any): BoardField => ({ id: f.id, options: Object.fromEntries((f.options ?? []).map((o: any) => [o.name, o.id])) });
-
-async function initBoard(cfg: Config) {
-  if (!cfg.project) return;
-  const { owner, number } = cfg.project;
+async function initBoard(cfg: Config, repo: string) {
+  if (cfg.board === false || boardReady.has(repo)) return;
   try {
-    const project = JSON.parse(await gh(["project", "view", String(number), "--owner", owner, "--format", "json"]));
-    let fields = await fieldList(owner, number);
+    const have = new Map((await apiList<any>(`projects/${P(repo)}/labels`)).map((l) => [l.name, l.id as number]));
+    const ensure = async (name: string, color: string, description: string) => {
+      if (have.has(name)) return;
+      const created = await api("POST", `projects/${P(repo)}/labels`, { name, color, description });
+      have.set(name, created.id);
+    };
+    await ensure(cfg.label, "#5319E7", "Die Software Factory soll dieses Issue bearbeiten");
+    for (const [key, s] of Object.entries(STATUS)) await ensure(`${STATUS_PREFIX}${key}`, s.color, s.description);
+    for (const [key, name] of Object.entries(STEPS)) await ensure(`${STEP_PREFIX}${key}`, "#FDBA74", `Factory-Schritt: ${name}`);
 
-    // Spalten im Standardfeld "Status" einrichten (ersetzt Todo / In Progress / Done)
-    const status = fields.find((f) => f.name === "Status");
-    const have = new Set((status?.options ?? []).map((o: any) => o.name));
-    if (status && Object.values(STATUS).some((s) => !have.has(s.name))) {
-      const options = Object.values(STATUS).map((s) => `{name: ${JSON.stringify(s.name)}, color: ${s.color}, description: ${JSON.stringify(s.description)}}`).join(", ");
-      await gh(["api", "graphql", "-f", `query=mutation { updateProjectV2Field(input: {fieldId: "${status.id}", singleSelectOptions: [${options}]}) { clientMutationId } }`]);
-      log("board:columns", { columns: Object.values(STATUS).map((s) => s.name) });
+    const boards = await api<any[]>("GET", `projects/${P(repo)}/boards`);
+    const board = boards[0] ?? await api("POST", `projects/${P(repo)}/boards`, { name: "Software Factory" });
+    const lists = await apiList<any>(`projects/${P(repo)}/boards/${board.id}/lists`);
+    const listed = new Set(lists.map((l) => l.label?.name));
+    for (const key of Object.keys(STATUS)) {
+      const name = `${STATUS_PREFIX}${key}`;
+      if (!listed.has(name)) await api("POST", `projects/${P(repo)}/boards/${board.id}/lists`, { label_id: have.get(name) });
     }
-    if (!fields.find((f) => f.name === "Schritt")) {
-      await gh(["project", "field-create", String(number), "--owner", owner, "--name", "Schritt",
-        "--data-type", "SINGLE_SELECT", "--single-select-options", Object.values(STEPS).join(",")]);
-    }
-    // Altes Zusatzfeld aus der ersten Version entfernen
-    const legacy = fields.find((f) => f.name === "Factory");
-    if (legacy) await gh(["project", "field-delete", "--id", legacy.id]);
-
-    fields = await fieldList(owner, number);
-    board = { id: project.id, status: toField(fields.find((f) => f.name === "Status")), step: toField(fields.find((f) => f.name === "Schritt")) };
-    log("board:ready", { project: project.title });
+    boardReady.add(repo);
+    log("board:ready", { repo, board: board.name });
   } catch (e) {
-    log("board:error", { error: String(e) });
-  }
-}
-
-async function syncBoard(cfg: Config, url: string, status: string, step?: string) {
-  if (!board || !cfg.project) return;
-  const optionId = board.status.options[STATUS[status]?.name];
-  if (!optionId) return;
-  const key = `${status}:${step ?? ""}`;
-  let entry = boardItems.get(url);
-  if (entry?.key === key) return;
-  try {
-    if (!entry) {
-      const item = JSON.parse(await gh(["project", "item-add", String(cfg.project.number), "--owner", cfg.project.owner, "--url", url, "--format", "json"]));
-      entry = { itemId: item.id };
-      boardItems.set(url, entry);
-    }
-    await gh(["project", "item-edit", "--id", entry.itemId, "--project-id", board.id, "--field-id", board.status.id, "--single-select-option-id", optionId]);
-    const stepId = status === "working" && step ? board.step.options[STEPS[step]] : undefined;
-    if (stepId) await gh(["project", "item-edit", "--id", entry.itemId, "--project-id", board.id, "--field-id", board.step.id, "--single-select-option-id", stepId]);
-    else await gh(["project", "item-edit", "--id", entry.itemId, "--project-id", board.id, "--field-id", board.step.id, "--clear"]);
-    entry.key = key;
-  } catch (e) {
-    log("board:sync-error", { url, error: String(e) });
+    log("board:error", { repo, error: String(e) });
   }
 }
 
 // ---------- Jobs ----------
 
 const containerName = (repo: string, n: number) => `sf-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${n}`;
-const jobDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "jobs", `${repo.replace("/", "__")}__${n}`);
-const scenarioDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "scenarios", `${repo.replace("/", "__")}__${n}`);
+const jobDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "jobs", `${slug(repo)}__${n}`);
+const scenarioDir = (cfg: Config, repo: string, n: number) => join(cfg.dataDir, "scenarios", `${slug(repo)}__${n}`);
 const agentLimits = (cfg: Config) => ["--memory", cfg.containerMemory, "--memory-swap", cfg.containerMemory, "--pids-limit", "4096", "--shm-size", "1g"];
 
 async function listContainers(): Promise<Container[]> {
@@ -301,9 +337,9 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
   const modeText: Record<Mode, string> = {
     new: "Neuer Lauf",
     answer: "Fortsetzung nach einer Antwort des Menschen (siehe letzte Kommentare)",
-    "change-request": `Änderungswunsch zum offenen PR ${prUrl ?? ""} (siehe letzte Kommentare). Arbeite auf demselben Branch weiter, keinen neuen PR öffnen.`,
+    "change-request": `Änderungswunsch zum offenen MR ${prUrl ?? ""} (siehe letzte Kommentare). Arbeite auf demselben Branch weiter, keinen neuen MR öffnen.`,
     retry: "Erneuter Versuch nach einem Fehler (siehe letzte Kommentare für Hinweise)",
-    rework: `Rückgabe aus der Abnahme: Behebe die Befunde aus dem letzten Kommentar „Abnahme nicht bestanden" am offenen PR ${prUrl ?? ""}.`,
+    rework: `Rückgabe aus der Abnahme: Behebe die Befunde aus dem letzten Kommentar „Abnahme nicht bestanden" am offenen MR ${prUrl ?? ""}.`,
   };
   // Kommentare von nicht berechtigten Personen bekommt der Agent nicht zu sehen
   const comments = issue.comments.map((c) => {
@@ -316,10 +352,10 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question oder rejected.`
     : phase === "build"
       ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe aus der Abnahme direkt mit implementing). Ende mit built.`
-      : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den PR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
+      : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den MR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
   return [
     `# Auftrag`,
-    `- Repo: ${repo}`, `- Issue: #${issue.number} (${issue.url})`, `- Branch: factory/${issue.number}`,
+    `- Projekt: ${repo}`, `- Issue: #${issue.number} (${issue.url})`, `- Branch: factory/${issue.number}`,
     `- Workflow: ${cfg.workflow} (Beschreibung: /factory/workflows/${cfg.workflow}/workflow.md)`,
     `- Phase: ${phase === "check" ? "Prüfung" : phase === "build" ? "Bau" : "Abnahme"}`,
     `- Modus: ${modeText[mode]}`,
@@ -332,13 +368,17 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
 
 /** Job-Image für ein Repo: Standard-Image oder, falls das Repo .factory/Dockerfile hat, ein darauf aufbauendes eigenes. */
 async function imageFor(cfg: Config, repo: string): Promise<string> {
-  let file: { sha: string; content: string };
-  try { file = JSON.parse(await gh(["api", `repos/${repo}/contents/.factory/Dockerfile`])); } catch { return cfg.image; }
+  let file: { blob_id: string; content: string };
+  try {
+    const project = await api("GET", `projects/${P(repo)}`);
+    file = await api("GET", `projects/${P(repo)}/repository/files/${encodeURIComponent(".factory/Dockerfile")}?ref=${encodeURIComponent(project.default_branch)}`);
+  } catch { return cfg.image; }
+  if (!file?.blob_id || !file.content) return cfg.image;
   const base = (await docker(["image", "inspect", cfg.image, "--format", "{{.Id}}"])).trim().replace("sha256:", "").slice(0, 12);
-  const tag = `sf-job-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}:${file.sha.slice(0, 12)}-${base}`;
+  const tag = `sf-job-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}:${file.blob_id.slice(0, 12)}-${base}`;
   const exists = await docker(["image", "inspect", tag]).then(() => true).catch(() => false);
   if (!exists) {
-    const dir = join(cfg.dataDir, "images", repo.replace("/", "__"));
+    const dir = join(cfg.dataDir, "images", slug(repo));
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "Dockerfile"), Buffer.from(file.content, "base64").toString("utf8"));
     log("image:building", { repo, tag });
@@ -367,9 +407,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
   chownSync(scen, CONTAINER_UID, CONTAINER_UID);
   const scenarioMount = phase === "check" ? ["-v", `${scen}:/scenarios`] : phase === "accept" ? ["-v", `${scen}:/scenarios:ro`] : [];
   await setStage(repo, issue, status);
-  await syncBoard(cfg, issue.url, status);
 
-  const ghToken = (await gh(["auth", "token"])).trim();
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["rm", "-f", name]).catch(() => {});
   await docker([
@@ -378,10 +416,10 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
     "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
-    "-e", "GH_TOKEN", "-e", authVar, // Werte kommen aus der Umgebung, nicht aus der Kommandozeile
+    "-e", `GITLAB_HOST=${GITLAB_HOST}`, "-e", "GITLAB_TOKEN", "-e", authVar, // Geheimnisse kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo),
-  ], { GH_TOKEN: ghToken });
+  ]);
   log("job:started", { repo, issue: issue.number, phase, mode, container: name });
 }
 
@@ -392,14 +430,17 @@ async function checkBuild(repo: string, issue: number, dir: string, prUrl?: stri
     return "Die Pflicht-Checks wurden nicht ausgeführt oder sind nicht grün (`factory-verify`).";
   }
   let head = "";
-  try { head = (await gh(["api", `repos/${repo}/git/ref/heads/factory/${issue}`, "--jq", ".object.sha"])).trim(); } catch {}
+  try { head = String((await api("GET", `projects/${P(repo)}/repository/branches/${encodeURIComponent(`factory/${issue}`)}`)).commit?.id ?? "").trim(); } catch {}
   if (!head) return `Der Branch \`factory/${issue}\` wurde nicht gepusht.`;
   if (verify.sha !== head) return `Die Checks liefen auf \`${String(verify.sha).slice(0, 7)}\`, gepusht ist aber \`${head.slice(0, 7)}\`. Nach dem letzten Commit muss \`factory-verify\` erneut laufen.`;
   if (prUrl) {
     try {
-      const files = (await gh(["pr", "diff", prUrl, "--name-only"])).split("\n");
+      const iid = mrIid(prUrl);
+      const diffs = await apiList<any>(`projects/${P(repo)}/merge_requests/${iid}/diffs`).catch(
+        async () => (await api("GET", `projects/${P(repo)}/merge_requests/${iid}/changes`)).changes as any[]);
+      const files = diffs.flatMap((d) => [d.new_path, d.old_path]).filter(Boolean) as string[];
       const spec = files.find((f) => /^features\/[^/]+\/spec\.md$/.test(f.trim()));
-      if (spec) return `Der Pull Request ändert die Spec \`${spec.trim()}\`. Die Spec ist der Vertrag und darf nur vom Menschen geändert werden.`;
+      if (spec) return `Der Merge Request ändert die Spec \`${spec.trim()}\`. Die Spec ist der Vertrag und darf nur vom Menschen geändert werden.`;
     } catch {}
   }
   return null;
@@ -435,7 +476,7 @@ async function finish(cfg: Config, c: Container, reason?: string) {
   try {
     const runsDir = join(cfg.dataDir, "runs");
     mkdirSync(runsDir, { recursive: true });
-    writeFileSync(join(runsDir, `${new Date().toISOString().replace(/[:.]/g, "-")}__${c.repo.replace("/", "__")}__${c.issue}__${c.phase}.json`), JSON.stringify({
+    writeFileSync(join(runsDir, `${new Date().toISOString().replace(/[:.]/g, "-")}__${slug(c.repo)}__${c.issue}__${c.phase}.json`), JSON.stringify({
       repo: c.repo, issue: c.issue, phase: c.phase, mode: c.mode, exitCode: c.exitCode,
       status: metricStatus, problem, reported: status,
       result: typeof result.result === "string" ? redact(result.result.slice(0, 4000)) : null,
@@ -456,9 +497,8 @@ async function finish(cfg: Config, c: Container, reason?: string) {
     let detail = typeof result.result === "string" ? result.result.slice(-1500) : "";
     if (!detail) detail = errTail.slice(-800);
     detail = redact(detail).replace(/```/g, "'''").trim();
-    const issue = JSON.parse(await gh(["issue", "view", String(c.issue), "-R", c.repo, "--json", "number,title,body,url,labels,comments"]));
+    const issue = await getIssue(c.repo, c.issue);
     await setStage(c.repo, issue, "failed");
-    await syncBoard(cfg, issue.url, "failed");
     await comment(c.repo, c.issue, `failed:${c.phase}`,
       `### ⚠️ Der Lauf wurde ohne gültiges Ergebnis beendet\n\n**Grund:** ${problem}\n\n` +
       (detail ? "Letzte Ausgabe:\n```\n" + detail + "\n```\n\n" : "") +
@@ -527,18 +567,18 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
   let previews = (await listPreviews()).filter((p) => p.repo === repo);
   const wanted = new Map<number, { url: string; number: number; sha: string }>();
   for (const issue of issues.filter((i) => stageOf(i) === "review")) {
-    const pr = JSON.parse(await gh(["pr", "list", "-R", repo, "--head", `factory/${issue.number}`, "--state", "open", "--json", "number,url,headRefOid"]))[0];
-    if (pr) wanted.set(issue.number, { url: pr.url, number: pr.number, sha: pr.headRefOid });
+    const pr = await findPr(repo, issue.number, "open");
+    if (pr) wanted.set(issue.number, { url: pr.url, number: pr.number, sha: pr.sha });
   }
 
   let changed = !caddyFresh;
-  // Weg mit Vorschauen ohne offenen PR, mit altem Stand oder abgestürzt
+  // Weg mit Vorschauen ohne offenen MR, mit altem Stand oder abgestürzt
   for (const p of previews) {
     const w = wanted.get(p.issue);
     if (!w || w.sha !== p.sha || !p.running) {
       await docker(["rm", "-f", p.name]).catch(() => {});
       rmSync(previewDir(cfg, p.name), { recursive: true, force: true });
-      log("preview:stopped", { repo, issue: p.issue, reason: !w ? "kein offener PR" : w.sha !== p.sha ? "neuer Stand" : "abgestürzt" });
+      log("preview:stopped", { repo, issue: p.issue, reason: !w ? "kein offener MR" : w.sha !== p.sha ? "neuer Stand" : "abgestürzt" });
       changed = true;
     }
   }
@@ -554,15 +594,14 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
     const name = `sf-preview-${repo.replace(/[^a-zA-Z0-9]+/g, "-").toLowerCase()}-${issueNr}`;
     const image = await imageFor(cfg, repo);
 
-    // 1. Quellcode in einem kurzen Container mit GitHub-Zugang holen …
+    // 1. Quellcode in einem kurzen Container mit GitLab-Zugang holen …
     const src = previewDir(cfg, name);
     rmSync(src, { recursive: true, force: true });
     mkdirSync(src, { recursive: true });
     chownSync(src, CONTAINER_UID, CONTAINER_UID);
-    const ghToken = (await gh(["auth", "token"])).trim();
-    await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=factory/${issueNr}`, "-e", "GH_TOKEN",
+    await docker(["run", "--rm", "-e", `REPO=${repo}`, "-e", `BRANCH=factory/${issueNr}`, "-e", `GITLAB_HOST=${GITLAB_HOST}`, "-e", "GITLAB_TOKEN",
       "-v", `${src}:/src`, "--entrypoint", "bash", image, "-c",
-      `gh auth setup-git >/dev/null && gh repo clone "$REPO" /src/app -- --quiet --depth 1 --branch "$BRANCH"`], { GH_TOKEN: ghToken });
+      `factory-git-setup && git clone --quiet --depth 1 --branch "$BRANCH" "https://$GITLAB_HOST/$REPO.git" /src/app`]);
 
     // 2. … und die App ohne jegliche Zugangsdaten starten
     await docker(["run", "-d", "--name", name,
@@ -577,10 +616,11 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 
     const key = `${repo}#${pr.number}`;
     if (!previewNoticePosted.has(key)) {
-      const comments = JSON.parse(await gh(["pr", "view", String(pr.number), "-R", repo, "--json", "comments"])).comments as Comment[];
+      const comments = await fetchComments(repo, "merge_requests", pr.number);
       if (!comments.some((c) => isFactoryComment(c) && c.body.includes(`${MARK}preview -->`))) {
-        await gh(["pr", "comment", String(pr.number), "-R", repo, "--body-file", "-"],
-          `${MARK}preview -->\n### 🔍 Vorschau zum Durchklicken\n\n${link}\n\nLogin: \`factory\` · Passwort: steht in \`/etc/software-factory/config.json\` auf dem Server.\n\n_Die Vorschau braucht nach jedem neuen Stand 1–2 Minuten zum Starten. Nach Merge oder Schließen des PRs wird sie entfernt._`);
+        await api("POST", `projects/${P(repo)}/merge_requests/${pr.number}/notes`, {
+          body: `${MARK}preview -->\n### 🔍 Vorschau zum Durchklicken\n\n${link}\n\nLogin: \`factory\` · Passwort: steht in \`/etc/software-factory/config.json\` auf dem Server.\n\n_Die Vorschau braucht nach jedem neuen Stand 1–2 Minuten zum Starten. Nach Merge oder Schließen des MRs wird sie entfernt._`,
+        });
       }
       previewNoticePosted.add(key);
     }
@@ -589,7 +629,7 @@ async function syncPreviews(cfg: Config, repo: string, issues: Issue[]) {
 }
 
 // ---------- Verbesserungs-Lauf ----------
-// Wertet alle bisherigen Läufe aus und schlägt Änderungen an Playbook/Skills als PR im Factory-Repo vor.
+// Wertet alle bisherigen Läufe aus und schlägt Änderungen an Playbook/Skills als MR im Factory-Repo vor.
 // Auslöser: `factory-improve` (legt eine Anforderungs-Datei an) oder automatisch alle improve.everyDays Tage.
 // Belegt einen Agent-Platz wie jeder andere Lauf.
 
@@ -628,13 +668,12 @@ async function maybeImprove(cfg: Config, freeSlots: number) {
   mkdirSync(work, { recursive: true }); mkdirSync(runs, { recursive: true });
   if (!existsSync(metrics)) writeFileSync(metrics, "");
   chownSync(work, CONTAINER_UID, CONTAINER_UID);
-  const ghToken = (await gh(["auth", "token"])).trim();
   const authVar = process.env.CLAUDE_CODE_OAUTH_TOKEN ? "CLAUDE_CODE_OAUTH_TOKEN" : "ANTHROPIC_API_KEY";
   await docker(["run", "-d", "--name", "sf-improve", "--label", "sf.improve=1",
     ...agentLimits(cfg),
-    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${cfg.model}`, "-e", "GH_TOKEN", "-e", authVar,
+    "-e", `REPO=${cfg.factoryRepo}`, "-e", `MODEL=${cfg.model}`, "-e", `GITLAB_HOST=${GITLAB_HOST}`, "-e", "GITLAB_TOKEN", "-e", authVar,
     "-v", `${work}:/work`, "-v", `${runs}:/data/runs:ro`, "-v", `${metrics}:/data/metrics.jsonl:ro`,
-    "--entrypoint", "/factory/improve.sh", cfg.image], { GH_TOKEN: ghToken });
+    "--entrypoint", "/factory/improve.sh", cfg.image]);
   log("improve:started", { repo: cfg.factoryRepo });
 }
 
@@ -645,7 +684,6 @@ async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean
   const s = getState(cfg, repo, issue.number);
   if ((s.lostRetries ?? 0) < 1) { setState(cfg, repo, issue.number, { ...s, lostRetries: (s.lostRetries ?? 0) + 1 }); return true; }
   await setStage(repo, issue, "failed");
-  await syncBoard(cfg, issue.url, "failed");
   await comment(repo, issue.number, `failed:${lastFactoryMarker(issue)?.phase ?? "build"}`,
     `### ⚠️ Der Lauf ist wiederholt verloren gegangen\n\nDie Factory startet ihn nicht noch einmal automatisch, damit keine Endlosschleife entsteht.\n\n_Schreib einen Kommentar, dann versucht sie es erneut._`);
   setState(cfg, repo, issue.number, {});
@@ -653,8 +691,8 @@ async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean
 }
 
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
-  const issues: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", cfg.label, "--state", "open",
-    "--json", "number,title,body,url,labels,comments", "--limit", "100"]));
+  await initBoard(cfg, repo);
+  const issues = await listIssues(repo, `labels=${encodeURIComponent(cfg.label)}&state=opened&order_by=created_at&sort=asc`);
   issues.sort((a, b) => a.number - b.number); // älteste zuerst
   const openNumbers = new Set(issues.map((i) => i.number));
 
@@ -666,19 +704,11 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
     slots.free++;
   }
 
-  // Alte Labels aus der ersten Version umstellen
-  for (const issue of issues) {
-    const legacy = LEGACY[stageOf(issue) ?? ""];
-    if (legacy) await setStage(repo, issue, legacy);
-  }
-
-  // Review abgeschlossen: PR gemergt → Fertig
-  const closed: Issue[] = JSON.parse(await gh(["issue", "list", "-R", repo, "--label", "factory:review", "--state", "closed",
-    "--json", "number,title,body,url,labels,comments", "--limit", "20"]));
+  // Review abgeschlossen: MR gemergt → Fertig. (GitLab schließt das Issue beim Merge über "Closes #n" selbst.)
+  const closed = (await listIssues(repo, `labels=${encodeURIComponent(STATUS_PREFIX + "review")}&state=closed`)).slice(0, 20);
   for (const issue of [...closed, ...issues.filter((i) => stageOf(i) === "review")]) {
     if (await findPr(repo, issue.number, "merged")) {
       await setStage(repo, issue, "done");
-      await syncBoard(cfg, issue.url, "done");
       rmSync(jobDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(scenarioDir(cfg, repo, issue.number), { recursive: true, force: true });
       rmSync(stateFile(cfg, repo, issue.number), { force: true });
@@ -689,15 +719,9 @@ async function tickRepo(cfg: Config, repo: string, containers: Container[], slot
   for (const issue of issues) {
     const status = stageOf(issue);
     const running = containers.find((c) => c.repo === repo && c.issue === issue.number && openNumbers.has(c.issue));
-    if (running) {
-      // Genauen Schritt aus dem laufenden Job aufs Board bringen
-      const step = readJobJson(join(jobDir(cfg, repo, issue.number), "status.json"), 10_000)?.step || undefined;
-      if (status) await syncBoard(cfg, issue.url, status, step);
-      continue;
-    }
+    if (running) continue;
     if (!status) { await setStage(repo, issue, "new"); }
     const current = stageOf(issue)!;
-    await syncBoard(cfg, issue.url, current);
     if (current === "done") continue;
 
     // Was als Nächstes zu tun ist
@@ -785,17 +809,22 @@ async function main() {
   if (process.env.CLAUDE_CODE_OAUTH_TOKEN && process.env.ANTHROPIC_API_KEY) {
     log("config:warning", { warning: "Beide Login-Arten gesetzt. Es wird nur CLAUDE_CODE_OAUTH_TOKEN an die Jobs gegeben." });
   }
+  if (!process.env.GITLAB_TOKEN) {
+    log("config:error", { error: "GITLAB_TOKEN ist nicht gesetzt (Token mit Scope api, siehe Anleitung)" });
+    process.exit(1);
+  }
+  if (cfg.gitlabHost) setGitlabHost(cfg.gitlabHost);
   CONTAINER_UID = Number((await docker(["run", "--rm", "--entrypoint", "id", cfg.image, "-u"])).trim());
-  FACTORY_LOGIN = (await gh(["api", "user", "--jq", ".login"])).trim();
-  await initBoard(cfg);
+  FACTORY_LOGIN = String((await api("GET", "user")).username);
   log("runner:started", {
-    login: FACTORY_LOGIN, allowedUsers: cfg.allowedUsers ?? [],
+    gitlab: GITLAB_HOST, login: FACTORY_LOGIN, allowedUsers: cfg.allowedUsers ?? [],
     preview: cfg.preview ? previewLink(cfg, 1).replace(/:4001$/, ":4001…") : "aus",
     containerUid: CONTAINER_UID, repos: cfg.repos, maxParallel: cfg.maxParallel, model: cfg.model, workflow: cfg.workflow,
   });
   while (true) {
     try {
       cfg = loadConfig();
+      if (cfg.gitlabHost) setGitlabHost(cfg.gitlabHost);
       await tick(cfg);
     } catch (e) {
       log("tick:error", { error: String(e) });

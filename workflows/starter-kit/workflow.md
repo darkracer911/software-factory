@@ -5,8 +5,8 @@ Basiert auf dem [AI Coding Starter Kit](https://github.com/AlexPEClub/ai-coding-
 ## Aufgabenteilung
 
 - **Du (lokal mit Claude Code):** Spec schreiben mit `/write-spec` (Interview), prüfen, auf den Standard-Branch pushen, mit `/to-factory` an die Factory übergeben. Die Spec ist die Basis für alles und wird von dir abgenommen.
-- **Factory (auf dem Server):** Architektur, Umsetzung, QA, Pull Request.
-- **Du:** Pull Request prüfen und mergen.
+- **Factory (auf dem Server):** Architektur, Umsetzung, QA, Merge Request.
+- **Du:** Merge Request prüfen und mergen.
 
 Die lokalen Skills liegen unter `local-skills/` im Factory-Repo. Kopiere sie in `.claude/skills/` deines Projekts.
 
@@ -34,9 +34,9 @@ features/
   - Schritt **Architektur** → Skill `architecture` → `design.md` (Bug: reproduzieren, roter Test)
   - Schritt **Umsetzung** → Skill `build` (Bug: Fix)
   - Schritt **Tests** → Skill `qa` → `qa-report.md`
-  - Ergebnis: Pull Request → **Abnahme**
+  - Ergebnis: Merge Request → **Abnahme**
 - **Abnahme** (eigener Lauf, neuer Agent, entwickelt nichts)
-  - Kennt nur Spec, Testszenarien und den PR-Branch. Startet die App und testet jedes Szenario im Browser.
+  - Kennt nur Spec, Testszenarien und den MR-Branch. Startet die App und testet jedes Szenario im Browser.
   - Bestanden → **Review**. Nicht bestanden → Befunde zurück in die Entwicklung (max. 2 Runden, danach Review mit „Bitte genau prüfen")
 
 ## Status auf dem Board
@@ -53,4 +53,4 @@ Die Factory ist nicht an diesen Workflow gebunden. Ein Workflow ist ein Ordner u
 - `workflow.md`: welcher Skill in welcher Stage läuft und wo Ergebnisse abgelegt werden
 - `skills/`: die Skills (werden im Job-Container als Nutzer-Skills installiert)
 
-Das Playbook (`playbooks/factory.md`) bleibt gleich: Stages melden, bei Unklarheit fragen, Checks, PR. Auswahl über `workflow` in der Factory-Config.
+Das Playbook (`playbooks/factory.md`) bleibt gleich: Stages melden, bei Unklarheit fragen, Checks, MR. Auswahl über `workflow` in der Factory-Config.

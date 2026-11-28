@@ -38,7 +38,7 @@ Start the dev server (`.factory/setup.json` → `dev`) on a free port, test each
 - All tests green
 
 ### 5. Screenshots
-For every changed page or state: `factory-screenshot http://localhost:<port>/<path> <name> "<what to look at>"`. Keep the Markdown lines for the PR.
+For every changed page or state: `factory-screenshot http://localhost:<port>/<path> <name> "<what to look at>"`. Keep the Markdown lines for the MR.
 
 ### 6. Write `features/<folder>/qa-report.md`
 Use [template.md](template.md): each AK/EC with result, bugs with severity and repro steps, security findings, screenshots, production-ready decision.
@@ -51,10 +51,10 @@ Use [template.md](template.md): each AK/EC with result, bugs with severity and r
 
 ## Decision
 - **READY:** no Critical or High bugs → `features/INDEX.md` status `Approved`
-- **NOT READY:** fix (back to implementing) or, after three rounds, report honestly in the PR with assessment "Bitte genau prüfen"
+- **NOT READY:** fix (back to implementing) or, after three rounds, report honestly in the MR with assessment "Bitte genau prüfen"
 
 ## Bug Mode (for bug issues)
-No feature folder needed. Verify the failing test is now green, test the reported scenario manually, run regression on related features. Put the result into the PR body instead of a qa-report.md.
+No feature folder needed. Verify the failing test is now green, test the reported scenario manually, run regression on related features. Put the result into the MR body instead of a qa-report.md.
 
 ## Commit
 `test(<PROJ-ID>): QA-Bericht für <name> (#<issue-nr>)`

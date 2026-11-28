@@ -1,5 +1,5 @@
 // Regressionstests für die sicherheitsrelevanten Teile des Runners und für factory-verify.
-// Ausführen: node --test runner/main.test.ts   (Node 22.6+; braucht kein GitHub, kein Docker, keine Tokens)
+// Ausführen: node --test runner/main.test.ts   (Node 22.6+; braucht kein GitLab, kein Docker, keine Tokens)
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -54,11 +54,12 @@ test("writeJobFile ersetzt einen Symlink, statt in sein Ziel zu schreiben", () =
 });
 
 test("redact entfernt Zugangsdaten aus öffentlichen Texten", () => {
-  const out = redact("x sk-ant-oat01-AbC_d-ef y ghp_0123456789abcdefghijABCDEF github_pat_11AAAAAAA0123456789_abcdefghij GH_TOKEN=geheim");
+  const out = redact("x sk-ant-oat01-AbC_d-ef y glpat-AbCdEfGhIjKlMnOpQrSt gldt-0123456789abcdefghij GITLAB_TOKEN=geheim https://oauth2:topsecret@gitlab.com/a/b.git");
   assert.ok(!out.includes("sk-ant-oat01"));
-  assert.ok(!out.includes("ghp_0123"));
-  assert.ok(!out.includes("github_pat_11"));
+  assert.ok(!out.includes("glpat-AbCd"));
+  assert.ok(!out.includes("gldt-0123"));
   assert.ok(!out.includes("geheim"));
+  assert.ok(!out.includes("topsecret"));
 });
 
 // ---------- Wer darf der Factory Anweisungen geben? ----------
@@ -143,26 +144,35 @@ test("factory-verify: grün nur, wenn alle Checks bestehen", () => {
   assert.equal(bad.verify.ok, false);
 });
 
-// ---------- Auswertung eines beendeten Laufs (GitHub und Docker simuliert) ----------
+// ---------- Auswertung eines beendeten Laufs (GitLab-API und Docker simuliert) ----------
 
 import { finish } from "./main.ts";
 
 type Call = { cmd: string[]; stdin: string };
 const calls: Call[] = [];
 let headSha = "abc1234";
+process.env.GITLAB_TOKEN = "glpat-test-test-test-test";
+// Docker-Aufrufe (Bun.spawn) werden nur protokolliert
 (globalThis as any).Bun = {
   spawn(cmd: string[], opts: any) {
     const call: Call = { cmd, stdin: "" };
     calls.push(call);
-    let out = "";
-    if (cmd[0] === "gh" && cmd[1] === "issue" && cmd[2] === "view") out = JSON.stringify(issue([]));
-    if (cmd[0] === "gh" && cmd[1] === "api" && String(cmd[2]).includes("/git/ref/heads/")) out = headSha + "\n";
-    if (cmd[0] === "gh" && cmd[1] === "pr" && cmd[2] === "diff") out = "src/app/page.tsx\n";
     return {
-      stdout: new Blob([out]).stream(), stderr: new Blob([""]).stream(), kill() {},
+      stdout: new Blob([""]).stream(), stderr: new Blob([""]).stream(), kill() {},
       exited: (async () => { if (opts.stdin instanceof Blob) call.stdin = await opts.stdin.text(); return 0; })(),
     };
   },
+};
+// GitLab-API (fetch) wird simuliert; jeder Aufruf landet in `calls` als ["api", METHOD, Pfad] mit dem JSON-Body als stdin
+(globalThis as any).fetch = async (url: string, init: any = {}) => {
+  const path = decodeURIComponent(String(url).replace(/^https:\/\/[^/]+\/api\/v4\//, ""));
+  const method = init.method ?? "GET";
+  calls.push({ cmd: ["api", method, path], stdin: init.body ?? "" });
+  let out: unknown = [];
+  if (method === "GET" && /^projects\/a\/b\/issues\/7$/.test(path)) out = { iid: 7, title: "T", description: "B", web_url: "u", labels: [] };
+  else if (method === "GET" && path.includes("/repository/branches/")) out = { commit: { id: headSha } };
+  else if (method === "GET" && path.includes("/merge_requests/1/diffs")) out = [{ new_path: "src/app/page.tsx", old_path: "src/app/page.tsx" }];
+  return new Response(JSON.stringify(out), { status: 200, headers: { "content-type": "application/json" } });
 };
 
 async function finishRun(phase: "check" | "build" | "accept", files: Record<string, string>, exitCode = 0, reason?: string) {
@@ -174,26 +184,26 @@ async function finishRun(phase: "check" | "build" | "accept", files: Record<stri
   await finish(config, { name: "sf-a-b-7", repo: "a/b", issue: 7, phase, mode: "new", running: false,
     startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode }, reason);
   const metric = JSON.parse(readFileSync(join(config.dataDir, "metrics.jsonl"), "utf8").trim());
-  const failedComment = calls.find((x) => x.cmd[1] === "issue" && x.cmd[2] === "comment")?.stdin ?? "";
+  const failedComment = calls.find((x) => x.cmd[0] === "api" && x.cmd[1] === "POST" && x.cmd[2].endsWith("/issues/7/notes"))?.stdin ?? "";
   return { metric, failedComment, dir };
 }
 const result = (extra = {}) => JSON.stringify({ type: "result", result: "fertig", num_turns: 3, ...extra }) + "\n";
 
 test("Bau ohne Prüfergebnis gilt nicht als gebaut", async () => {
-  const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "claude.jsonl": result() });
+  const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://gitlab.example.com/a/b/-/merge_requests/1"}', "claude.jsonl": result() });
   assert.equal(r.metric.status, "failed");
   assert.ok(r.failedComment.includes("Pflicht-Checks"));
 });
 
 test("Bau mit grünen Checks auf einem älteren Commit gilt nicht als gebaut", async () => {
   const verify = JSON.stringify({ sha: "0000000", ok: true, results: [{ name: "lint", exit: 0 }] });
-  const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "verify.json": verify, "claude.jsonl": result() });
+  const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://gitlab.example.com/a/b/-/merge_requests/1"}', "verify.json": verify, "claude.jsonl": result() });
   assert.equal(r.metric.status, "failed");
 });
 
 test("Bau mit grünen Checks auf dem gepushten Commit geht in die Abnahme", async () => {
   const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] });
-  const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://x/pull/1"}', "verify.json": verify, "claude.jsonl": result() });
+  const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://gitlab.example.com/a/b/-/merge_requests/1"}', "verify.json": verify, "claude.jsonl": result() });
   assert.equal(r.metric.status, "accepting");
   assert.equal(r.failedComment, "");
 });
@@ -227,4 +237,30 @@ test("Fehlerkommentar enthält keine Server-Dateien und keine Tokens", async () 
     startedAt: "2026-11-11T10:00:00Z", finishedAt: "2026-11-11T10:05:00Z", exitCode: 1 });
   const posted = calls.map((x) => x.stdin).join("\n");
   assert.ok(!posted.includes("GEHEIM"));
+});
+
+test("Bau, dessen Merge Request die Spec ändert, wird abgelehnt", async () => {
+  const prev = (globalThis as any).fetch;
+  (globalThis as any).fetch = async (url: string, init: any = {}) => {
+    const path = decodeURIComponent(String(url).replace(/^https:\/\/[^/]+\/api\/v4\//, ""));
+    calls.push({ cmd: ["api", init.method ?? "GET", path], stdin: init.body ?? "" });
+    let out: unknown = [];
+    if (path.includes("/repository/branches/")) out = { commit: { id: headSha } };
+    else if (path.includes("/merge_requests/1/diffs")) out = [{ new_path: "features/PROJ-1-x/spec.md", old_path: "features/PROJ-1-x/spec.md" }];
+    else if (/issues\/7$/.test(path)) out = { iid: 7, title: "T", description: "B", web_url: "u", labels: [] };
+    return new Response(JSON.stringify(out), { status: 200 });
+  };
+  try {
+    const verify = JSON.stringify({ sha: headSha, ok: true, results: [{ name: "lint", exit: 0 }] });
+    const r = await finishRun("build", { "status.json": '{"status":"accepting","pr":"https://gitlab.example.com/a/b/-/merge_requests/1"}', "verify.json": verify, "claude.jsonl": result() });
+    assert.equal(r.metric.status, "failed");
+    assert.ok(r.failedComment.includes("Spec"));
+  } finally { (globalThis as any).fetch = prev; }
+});
+
+test("Fehlgeschlagener Lauf setzt das Label factory::failed und entfernt den Schritt", async () => {
+  await finishRun("build", { "status.json": '{"status":"working"}' }, 1);
+  const put = calls.find((x) => x.cmd[1] === "PUT" && x.cmd[2] === "projects/a/b/issues/7");
+  assert.ok(put, "Issue wurde aktualisiert");
+  assert.equal(JSON.parse(put!.stdin).add_labels, "factory::failed");
 });
