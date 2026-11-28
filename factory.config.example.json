@@ -1,7 +1,9 @@
 {
   "repos": [
-    "DEIN-GITHUB-NAME/dein-repo"
+    "DEIN-GITLAB-NAME/dein-repo"
   ],
+  "gitlabHost": "gitlab.com",
+  "board": true,
   "label": "factory",
   "maxParallel": 2,
   "model": "opus",

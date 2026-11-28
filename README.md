@@ -1,6 +1,6 @@
 # Software Factory
 
-Eine Software Factory mit Claude Code, die rund um die Uhr auf deinem eigenen Server läuft.
+Eine Software Factory mit Claude Code, die rund um die Uhr auf deinem eigenen Server läuft. Diese Version arbeitet mit **GitLab** (gitlab.com oder eigene Instanz): Issues, Merge Requests, Labels und Issue Board.
 
 > 🖥️ **Server:** Die Factory läuft auf einem Linux-VPS. Getestet ist sie auf dem **Hostinger KVM 2** (2 CPU-Kerne, 8 GB RAM) mit der Vorlage „Ubuntu 24.04 mit Claude Code“.
 > Server holen: **[hostinger.com/alexclaude](https://hostinger.com/alexclaude)**. Mit dem Code **`ALEXCLAUDE`** sparst du zusätzlich 10 %.
@@ -11,22 +11,22 @@ Eine Software Factory mit Claude Code, die rund um die Uhr auf deinem eigenen Se
 **Du entscheidest, was gebaut wird. Die Factory baut es.**
 
 1. Du schreibst lokal mit Claude Code die Spec (`/write-spec`), prüfst sie und pushst sie.
-2. Du übergibst sie mit `/to-factory` an die Factory. Das legt ein GitHub Issue mit Label `factory` an, das auf die Spec zeigt.
-3. Ein Agent auf deinem Server prüft die Spec und schreibt Testszenarien. Ein zweiter Agent entwickelt: Architektur, Umsetzung, Tests, Pull Request mit Belegen (Checks, Screenshots, getroffene Annahmen). Ein dritter, unabhängiger Agent nimmt das Ergebnis mit den Testszenarien ab, die der Entwickler nie gesehen hat. Ist etwas unklar, fragt die Factory im Issue nach und macht weiter, sobald du antwortest.
-4. Du prüfst den Pull Request und mergst. **Gemergt wird immer von dir.**
+2. Du übergibst sie mit `/to-factory` an die Factory. Das legt ein GitLab Issue mit Label `factory` an, das auf die Spec zeigt.
+3. Ein Agent auf deinem Server prüft die Spec und schreibt Testszenarien. Ein zweiter Agent entwickelt: Architektur, Umsetzung, Tests, Merge Request mit Belegen (Checks, Screenshots, getroffene Annahmen). Ein dritter, unabhängiger Agent nimmt das Ergebnis mit den Testszenarien ab, die der Entwickler nie gesehen hat. Ist etwas unklar, fragt die Factory im Issue nach und macht weiter, sobald du antwortest.
+4. Du prüfst den Merge Request und mergst. **Gemergt wird immer von dir.**
 
 Bugs gehen auch ohne Spec: Issue mit Label `factory` anlegen und beschreiben, was falsch ist und was du erwartest.
 
-**Status auf dem Board:** Neu → In Prüfung → Rückfrage / Abgelehnt → Freigegeben → In Arbeit (Architektur · Umsetzung · Tests) → Abnahme → Review → Fertig, bei technischen Fehlern Fehlgeschlagen. Prüfung, Entwicklung und Abnahme sind getrennte Läufe in eigenen Containern: Neue Issues werden sofort geprüft, entwickelt wird, sobald ein Platz frei ist.
+**Status auf dem Issue Board** (eine Spalte pro Label `factory::<status>`): Neu → In Prüfung → Rückfrage / Abgelehnt → Freigegeben → In Arbeit (Architektur · Umsetzung · Tests) → Abnahme → Review → Fertig, bei technischen Fehlern Fehlgeschlagen. Prüfung, Entwicklung und Abnahme sind getrennte Läufe in eigenen Containern: Neue Issues werden sofort geprüft, entwickelt wird, sobald ein Platz frei ist.
 
 > 🚧 Erste Version, in aktiver Entwicklung.
 
-> 🧩 **Optional: Matt Pococks Workflow.** Die Factory lässt sich mit einem Prompt auf den Entwicklungsworkflow und die Skills von [Matt Pocock](https://github.com/mattpocock/skills) umbauen (`/grill-with-docs` → `/to-spec` lokal, Tickets, Umsetzung und Review auf dem Server). Anleitung: **[docs/pocock-workflow.md](docs/pocock-workflow.md)**
+> 🧩 **Optional: Matt Pococks Workflow.** Die Factory kann auch nach dem Entwicklungsworkflow und mit den Skills von [Matt Pocock](https://github.com/mattpocock/skills) arbeiten (`/grill-with-docs` → `/to-spec` lokal, Tickets, Umsetzung und Review auf dem Server). Umschalten per Config (`"workflow": "pocock"`). Anleitung: **[docs/pocock-workflow.md](docs/pocock-workflow.md)**
 
 ## So funktioniert es
 
 ```
-GitHub Issue (Label "factory")
+GitLab Issue (Label "factory")
         │
         ▼
 Runner auf deinem Server ── prüft jede Minute die Issues
@@ -34,42 +34,42 @@ Runner auf deinem Server ── prüft jede Minute die Issues
         ▼
 Eigener Docker-Container pro Issue
   └─ Claude Code + Playbook + Workflow-Skills
-       Triage → Analyse → Umsetzung → Prüfung → Pull Request
+       Triage → Analyse → Umsetzung → Prüfung → Merge Request
         │
         ├─ unklar?  → Frage als Kommentar im Issue, wartet auf dich
-        └─ fertig?  → Pull Request mit Checks + Screenshots
+        └─ fertig?  → Merge Request mit Checks + Screenshots
                           │
                           ▼
                     Du reviewst und mergst
 ```
 
-- **Runner** (`runner/`): kleiner Dienst auf dem Server. Holt Issues, startet Container, setzt Labels und Board-Status. Schreibt selbst keinen Code.
-- **Job-Image** (`image/`): Claude Code, GitHub CLI, git, Node und Chromium (für Tests und Screenshots).
+- **Runner** (`runner/`): kleiner Dienst auf dem Server. Holt Issues über die GitLab REST API, startet Container, setzt Status-Labels und richtet das Issue Board ein. Schreibt selbst keinen Code.
+- **Job-Image** (`image/`): Claude Code, git, Node, Chromium (für Tests und Screenshots) und kleine Werkzeuge für die GitLab-API (`factory-api`, `factory-mr`, `factory-ticket`, `factory-report`).
 - **Playbook** (`playbooks/factory.md`): die festen Regeln für jeden Lauf. Stages melden, bei Unklarheit fragen statt raten, Pflicht-Checks, nie selbst mergen.
 - **Workflow** (`workflows/starter-kit/`): wie entwickelt wird. Standard ist der Workflow aus dem [AI Coding Starter Kit](https://github.com/AlexPEClub/ai-coding-starter-kit): `architecture → build → qa` auf Basis deiner Spec, mit getrennten Dateien pro Feature (`spec.md`, `design.md`, `qa-report.md`). Austauschbar, siehe [workflow.md](workflows/starter-kit/workflow.md).
 - **Stack-Packs** (`workflows/starter-kit/stacks/`): Regeln für einen bestimmten Stack (z. B. `nextjs`, `supabase`). Welche gelten, steht in `docs/stack.md` des Projekts. Die Factory ist stack-unabhängig.
 - **Lokale Skills** (`local-skills/`): `init` (Projekt aufsetzen inkl. Stack), `write-spec` (Spec im Interview erarbeiten), `to-factory` (an die Factory übergeben). Einmal pro Rechner installieren: `./scripts/install-local-skills.sh`.
-- **Projekt-Vorlage**: [factory-template](https://github.com/AlexPEClub/factory-template), stack-unabhängig. Neues Projekt: `./scripts/new-project.sh mein-projekt`.
+- **Projekt-Vorlage**: [factory-template](https://github.com/AlexPEClub/factory-template) (reines Git-Repo, wird beim Anlegen in ein neues GitLab-Projekt kopiert; eigene Vorlage per `FACTORY_TEMPLATE`), stack-unabhängig. Neues Projekt: `./scripts/new-project.sh mein-projekt`.
 
 ## Voraussetzungen
 
 - Ein Linux-Server mit Ubuntu 24.04, mindestens 2 vCPU und 8 GB RAM
 - Ein Claude-Abo (Pro, Max, Team oder Enterprise) **oder** ein Anthropic-API-Key
-- Ein GitHub-Account
+- Ein GitLab-Account und ein Access Token mit Scope `api` (gitlab.com oder Self-Managed)
 
 ## Schnellstart
 
 ```bash
-git clone https://github.com/AlexPEClub/software-factory.git /opt/software-factory
+git clone https://gitlab.com/DEIN-GITLAB-NAME/software-factory.git /opt/software-factory
 cd /opt/software-factory
 ./setup.sh
 ```
 
 Danach:
 1. **Claude-Login:** auf deinem Rechner `claude setup-token` ausführen und den Token als `CLAUDE_CODE_OAUTH_TOKEN=...` in `/etc/software-factory/secrets.env` eintragen
-2. **GitHub-Login** auf dem Server: `gh auth login -s project`
+2. **GitLab-Token** (Scope `api`) als `GITLAB_TOKEN=...` in `/etc/software-factory/secrets.env` eintragen; bei Self-Managed zusätzlich `"gitlabHost"` in `/etc/software-factory/config.json`
 3. **Factory starten:** `systemctl restart software-factory`
-4. **Auf deinem Rechner:** `./scripts/install-local-skills.sh`, dann `FACTORY_SERVER=root@DEINE-IP ./scripts/new-project.sh mein-projekt`. Legt das Repo aus der Vorlage an und bindet es samt Labels und Kanban-Board an die Factory an. Ein bestehendes Repo bindest du stattdessen auf dem Server mit `./scripts/add-repo.sh dein-name/dein-repo` an.
+4. **Auf deinem Rechner:** `./scripts/install-local-skills.sh`, dann `FACTORY_SERVER=root@DEINE-IP ./scripts/new-project.sh mein-projekt`. Legt das GitLab-Projekt aus der Vorlage an (dafür `GITLAB_TOKEN` in der Umgebung) und bindet es samt Labels an die Factory an. Ein bestehendes Projekt bindest du stattdessen auf dem Server mit `./scripts/add-repo.sh gruppe/projekt` an. Das Issue Board richtet der Runner selbst ein.
 5. Im Projekt: Briefing in `docs/briefing.md` → `/init` → pro Feature `/write-spec` → `/to-factory`
 
 Die ausführliche Schritt-für-Schritt-Anleitung (inkl. Server bei Hostinger): [docs/hostinger-vps-setup.md](docs/hostinger-vps-setup.md).
@@ -118,10 +118,10 @@ Die Factory startet die **unveränderte, offizielle Claude Code CLI** auf deinem
 - Antworten und Änderungswünsche nimmt die Factory nur von dir an (plus `allowedUsers`). Fremde Kommentare sieht der Agent nicht.
 - Ein Bau zählt nur, wenn `factory-verify` auf genau dem gepushten Commit grün ist und die Spec unverändert bleibt. Besteht die Abnahme nach zwei Runden nicht, landet der PR mit „Abnahme nicht bestanden“ bei dir, nie als bestanden.
 - Vorschauen laufen ohne Zugangsdaten, mit Passwort und mit Domain über HTTPS.
-- Die Agents arbeiten mit deinem GitHub-Login. Für mehr Trennung: eigener GitHub-Account für die Factory oder ein Fine-grained Token, der nur deine Factory-Repos erreicht.
+- Die Agents arbeiten mit dem Konto deines `GITLAB_TOKEN`. Für mehr Trennung: eigenes GitLab-Konto für die Factory oder ein Projekt-/Gruppen-Zugriffstoken (Rolle Developer), das nur deine Factory-Projekte erreicht. Bei einem Bot-Token trägst du dich unter `allowedUsers` ein. Schütze den Standard-Branch, damit nur per Merge Request etwas hineinkommt.
 - Getestet: Ubuntu 24.04 auf Hostinger KVM 2, Next.js-Projekte. Weitere Stacks sind vorgesehen, aber noch nicht erprobt.
 
-Tests für den Runner: `node --test runner/main.test.ts` (Node 22.6+, ohne GitHub und Docker).
+Tests für den Runner: `node --test runner/main.test.ts` und `node --test runner/tick.test.ts` (Node 22.6+, ohne GitLab und Docker).
 
 ## Lizenz
 

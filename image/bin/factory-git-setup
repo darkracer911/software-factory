@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Richtet git für GitLab ein: Zugangsdaten aus GITLAB_TOKEN (nie in der Repo-URL oder in .git/config)
+# und mit --identity zusätzlich Name und E-Mail für Commits.
+set -euo pipefail
+: "${GITLAB_TOKEN:?GITLAB_TOKEN fehlt}"
+HOST="${GITLAB_HOST:-gitlab.com}"
+git config --global "credential.https://$HOST.helper" '!f() { test "$1" = get && { echo username=oauth2; echo "password=$GITLAB_TOKEN"; }; }; f'
+git config --global init.defaultBranch main
+if [ "${1:-}" = "--identity" ]; then
+  ME=$(factory-api GET user)
+  LOGIN=$(jq -r .username <<<"$ME"); ID=$(jq -r .id <<<"$ME")
+  git config --global user.name "$LOGIN (Software Factory)"
+  git config --global user.email "${ID}-${LOGIN}@users.noreply.$HOST"
+fi

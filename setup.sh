@@ -27,16 +27,6 @@ if ! command -v docker >/dev/null; then
   systemctl enable --now docker >/dev/null
 fi
 
-if ! command -v glab >/dev/null; then
-  say "GitLab CLI (glab) installieren"
-  # Snap ist die einfachste zuverlässige Methode auf Ubuntu
-  apt-get install -y -qq snapd >/dev/null
-  systemctl enable --now snapd.socket >/dev/null 2>&1 || true
-  # Kurze Wartezeit, damit der Socket bereit ist
-  sleep 2
-  snap install glab
-fi
-
 if [ ! -x /root/.bun/bin/bun ]; then
   say "Bun installieren"
   curl -fsSL https://bun.sh/install | bash >/dev/null 2>&1
@@ -82,8 +72,8 @@ systemctl enable software-factory >/dev/null 2>&1
 # Was fehlt noch?
 MISSING=()
 grep -qE '^(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)=.' "$CONF_DIR/secrets.env" || MISSING+=("Claude-Login: Token in $CONF_DIR/secrets.env (siehe Anleitung)")
-glab auth status >/dev/null 2>&1 || MISSING+=("GitLab-Login: glab auth login")
-jq -e '.repos | map(select(. != "DEIN-GITLAB-NAME/dein-repo")) | length > 0' "$CONF_DIR/config.json" >/dev/null || MISSING+=("Repo anbinden: ./scripts/add-repo.sh besitzer/repo")
+grep -qE '^GITLAB_TOKEN=.' "$CONF_DIR/secrets.env" || MISSING+=("GitLab-Token (Scope api): GITLAB_TOKEN=... in $CONF_DIR/secrets.env (bei Self-Managed zusätzlich \"gitlabHost\" in $CONF_DIR/config.json)")
+jq -e '.repos | map(select(. != "DEIN-GITLAB-NAME/dein-repo")) | length > 0' "$CONF_DIR/config.json" >/dev/null || MISSING+=("Projekt anbinden: ./scripts/add-repo.sh gruppe/projekt")
 
 if [ ${#MISSING[@]} -eq 0 ]; then
   systemctl restart software-factory

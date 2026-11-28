@@ -14,7 +14,7 @@ Gilt, wenn `docs/stack.md` unter „Stack-Packs" `supabase` nennt.
 
 ## Tests in der Factory
 - Kein echtes Supabase im Job. Supabase-Client in Tests mocken, Migrationen als Datei prüfen (Syntax, RLS vorhanden).
-- Im PR vermerken, welche Migrationen beim Merge angewendet werden müssen.
+- Im MR vermerken, welche Migrationen beim Merge angewendet werden müssen.
 
 ## Login
 - Supabase Auth. Nach dem Signup ein Profil per Trigger anlegen, wenn das Datenmodell Profile vorsieht.

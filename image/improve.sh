@@ -1,22 +1,20 @@
 #!/usr/bin/env bash
 # Verbesserungs-Lauf: wertet die bisherigen Läufe aus und schlägt Änderungen am Playbook vor.
-# Erwartet: REPO (Factory-Repo), GH_TOKEN, CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY), MODEL
+# Erwartet: REPO (Factory-Projekt auf GitLab), GITLAB_TOKEN, GITLAB_HOST, CLAUDE_CODE_OAUTH_TOKEN (oder ANTHROPIC_API_KEY), MODEL
 # Daten unter /data (nur lesend), Arbeitsordner /work.
 set -euo pipefail
 : "${REPO:?}"
 MODEL="${MODEL:-opus}"
 export PHASE=improve
 
-gh auth setup-git >/dev/null
-GH_LOGIN=$(gh api user --jq .login); GH_ID=$(gh api user --jq .id)
-git config --global user.name "$GH_LOGIN (Software Factory)"
-git config --global user.email "${GH_ID}+${GH_LOGIN}@users.noreply.github.com"
+export GITLAB_HOST="${GITLAB_HOST:-gitlab.com}"
+factory-git-setup --identity
 
 rm -rf /work/repo
-gh repo clone "$REPO" /work/repo -- --quiet
+git clone --quiet "https://$GITLAB_HOST/$REPO.git" /work/repo
 cd /work/repo
-DEFAULT_BRANCH=$(gh repo view "$REPO" --json defaultBranchRef --jq .defaultBranchRef.name)
-BRANCH="improve/$(date +%Y-%m-%d-%H%M)"
+DEFAULT_BRANCH=$(factory-api GET "projects/:repo" | jq -r .default_branch)
+export BRANCH="improve/$(date +%Y-%m-%d-%H%M)"
 git checkout --quiet -b "$BRANCH"
 export FACTORY_DEFAULT_BRANCH="$DEFAULT_BRANCH" FACTORY_METRICS=/data/metrics.jsonl
 

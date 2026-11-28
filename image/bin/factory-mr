@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Merge Requests anlegen und ändern (statt glab/gh, nur über die REST API).
+#
+#   factory-mr create --title "<titel>" --body-file <datei> [--draft]   legt den MR von $BRANCH gegen $FACTORY_DEFAULT_BRANCH an
+#                                                             (gibt es schon einen offenen, wird er nur zurückgegeben) und gibt die URL aus
+#   factory-mr update <mr-url> [--title "<titel>"] [--body-file <datei>]   ändert Titel und/oder Beschreibung
+#   factory-mr ready <mr-url>                                 nimmt den Entwurfs-Status (Draft) vom MR
+#
+# Gemergt wird nie von der Factory: es gibt absichtlich keinen merge-Befehl.
+set -euo pipefail
+CMD="${1:-}"; shift || true
+TITLE=""; BODY_FILE=""; TARGET=""; DRAFT=0
+case "$CMD" in update|ready) TARGET="${1:?MR-URL fehlt}"; shift ;; create) ;; *) echo "Aufruf: factory-mr create|update|ready ..." >&2; exit 2 ;; esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --title) TITLE="$2"; shift 2 ;;
+    --body-file) BODY_FILE="$2"; shift 2 ;;
+    --draft) DRAFT=1; shift ;;
+    *) echo "Unbekannte Option: $1" >&2; exit 2 ;;
+  esac
+done
+: "${REPO:?}"
+[ -z "$BODY_FILE" ] || [ -f "$BODY_FILE" ] || { echo "Datei $BODY_FILE nicht gefunden" >&2; exit 2; }
+
+if [ "$CMD" = "create" ]; then
+  SRC="${BRANCH:-factory/${ISSUE:?}}"
+  : "${FACTORY_DEFAULT_BRANCH:?}"
+  [ -n "$TITLE" ] && [ -n "$BODY_FILE" ] || { echo "create braucht --title und --body-file" >&2; exit 2; }
+  [ $DRAFT -eq 1 ] && TITLE="Draft: $TITLE"
+  EXISTING=$(factory-api GET "projects/:repo/merge_requests?state=opened&source_branch=$(jq -rn --arg b "$SRC" '$b|@uri')" | jq -r '.[0].web_url // empty')
+  if [ -n "$EXISTING" ]; then echo "$EXISTING"; exit 0; fi
+  jq -n --arg s "$SRC" --arg t "$FACTORY_DEFAULT_BRANCH" --arg title "$TITLE" --rawfile d "$BODY_FILE" \
+    '{source_branch:$s, target_branch:$t, title:$title, description:$d, remove_source_branch:false}' \
+    | factory-api POST "projects/:repo/merge_requests" @- | jq -r .web_url
+else
+  IID="${TARGET##*/}"
+  [[ "$IID" =~ ^[0-9]+$ ]] || { echo "Keine MR-URL: $TARGET" >&2; exit 2; }
+  if [ "$CMD" = "ready" ]; then
+    CUR=$(factory-api GET "projects/:repo/merge_requests/$IID" | jq -r .title)
+    TITLE=$(sed -E 's/^(Draft:|\[Draft\]|\(Draft\)|WIP:)[[:space:]]*//I' <<<"$CUR")
+  fi
+  JSON='{}'
+  [ -n "$TITLE" ] && JSON=$(jq --arg v "$TITLE" '.title=$v' <<<"$JSON")
+  [ -n "$BODY_FILE" ] && JSON=$(jq --rawfile v "$BODY_FILE" '.description=$v' <<<"$JSON")
+  factory-api PUT "projects/:repo/merge_requests/$IID" "$JSON" | jq -r .web_url
+fi
