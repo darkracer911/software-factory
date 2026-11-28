@@ -34,7 +34,7 @@ test("Ein Durchlauf legt Labels und Board an, setzt den Status und startet die P
   setFactoryLogin("fabot");
   await tick(cfg);
   const lbl = log.filter((l) => l.startsWith("POST projects/g/s/p/labels")).length;
-  assert.equal(lbl, 1 + 10 + 3, "factory + 10 Status + 3 Schritt-Labels");
+  assert.equal(lbl, 1 + 1 + 10 + 3, "factory + factory-ticket + 10 Status + 3 Schritt-Labels");
   assert.equal(log.filter((l) => l.includes("/boards/7/lists") && l.startsWith("POST")).length, 10, "10 Board-Spalten");
   assert.ok(log.some((l) => l.startsWith("PUT projects/g/s/p/issues/3") && l.includes('"add_labels":"factory::new"')), "Status new gesetzt");
   assert.ok(log.some((l) => l.startsWith("PUT projects/g/s/p/issues/3") && l.includes('"add_labels":"factory::checking"')), "Status checking gesetzt");

@@ -194,6 +194,11 @@ function setState(cfg: Config, repo: string, n: number, s: IssueState) {
 
 // ---------- GitLab: Issues, Labels, Merge Requests ----------
 
+/** Tickets zu einer Spec (Workflow "pocock") sind Teil ihrer Spec und keine eigenen Aufgaben. */
+export const TICKET_LABEL = "factory-ticket";
+export const isTicket = (issue: { labels: { name: string }[]; body: string }) =>
+  issue.labels.some((l) => l.name === TICKET_LABEL) || /^\s*(Parent:|Part of|## Parent\s+)\s*#\d+/i.test(issue.body ?? "");
+
 const labelNames = (issue: { labels: { name: string }[] }) => issue.labels.map((l) => l.name);
 const stageOf = (issue: { labels: { name: string }[] }) =>
   labelNames(issue).find((n) => n.startsWith(STATUS_PREFIX))?.slice(STATUS_PREFIX.length);
@@ -292,6 +297,7 @@ async function initBoard(cfg: Config, repo: string) {
       have.set(name, created.id);
     };
     await ensure(cfg.label, "#5319E7", "Die Software Factory soll dieses Issue bearbeiten");
+    await ensure(TICKET_LABEL, "#C5DEF5", "Ticket zu einer Spec (Workflow pocock), keine eigene Factory-Aufgabe");
     for (const [key, s] of Object.entries(STATUS)) await ensure(`${STATUS_PREFIX}${key}`, s.color, s.description);
     for (const [key, name] of Object.entries(STEPS)) await ensure(`${STEP_PREFIX}${key}`, "#FDBA74", `Factory-Schritt: ${name}`);
 
@@ -351,7 +357,9 @@ export function buildPrompt(cfg: Config, repo: string, issue: Issue, phase: Phas
   const start = phase === "check"
     ? `Phase **Prüfung**: Prüfe nur, entwickle nichts. Beginne mit \`factory-report checking "..."\` und ende mit approved (vorher Testszenarien nach /scenarios/scenarios.md), question oder rejected.`
     : phase === "build"
-      ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe aus der Abnahme direkt mit implementing). Ende mit built.`
+      ? cfg.workflow === "pocock"
+        ? `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Die Factory steuert die Schritte; was jetzt zu tun ist, steht in den Anweisungen zu diesem Schritt.`
+        : `Phase **Bau**: Die Prüfung ist bestanden (siehe Verlauf). Beginne mit \`factory-report architecture "..."\` (bei Änderungswunsch oder Rückgabe aus der Abnahme direkt mit implementing). Ende mit built.`
       : `Phase **Abnahme**: Du bist der unabhängige Prüfer für den MR ${prUrl ?? ""}. Ende mit accepted, rework oder (nur in der letzten Runde) unresolved.`;
   return [
     `# Auftrag`,
@@ -415,7 +423,7 @@ async function launch(cfg: Config, repo: string, issue: Issue, phase: Phase, mod
     "--label", "software-factory=1", "--label", `sf.repo=${repo}`, "--label", `sf.issue=${issue.number}`, "--label", `sf.phase=${phase}`, "--label", `sf.mode=${mode}`,
     ...agentLimits(cfg),
     "-e", `REPO=${repo}`, "-e", `ISSUE=${issue.number}`, "-e", `BRANCH=factory/${issue.number}`,
-    "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`,
+    "-e", `MODEL=${cfg.model}`, "-e", `WORKFLOW=${cfg.workflow}`, "-e", `PHASE=${phase}`, "-e", `MODE=${mode}`,
     "-e", `GITLAB_HOST=${GITLAB_HOST}`, "-e", "GITLAB_TOKEN", "-e", authVar, // Geheimnisse kommen aus der Umgebung, nicht aus der Kommandozeile
     "-v", `${dir}:/work`, ...scenarioMount,
     await imageFor(cfg, repo),
@@ -692,7 +700,8 @@ async function lostJob(cfg: Config, repo: string, issue: Issue): Promise<boolean
 
 async function tickRepo(cfg: Config, repo: string, containers: Container[], slots: { free: number }) {
   await initBoard(cfg, repo);
-  const issues = await listIssues(repo, `labels=${encodeURIComponent(cfg.label)}&state=opened&order_by=created_at&sort=asc`);
+  const issues = (await listIssues(repo, `labels=${encodeURIComponent(cfg.label)}&state=opened&order_by=created_at&sort=asc`))
+    .filter((i) => !isTicket(i));
   issues.sort((a, b) => a.number - b.number); // älteste zuerst
   const openNumbers = new Set(issues.map((i) => i.number));
 

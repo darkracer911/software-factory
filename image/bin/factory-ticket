@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Tickets zu einer Spec (Workflow "pocock"): normale GitLab-Issues mit Label factory-ticket.
+# Die Zugehörigkeit steht in der ersten Zeile der Beschreibung ("Parent: #<spec>"), Abhängigkeiten als
+# "Blocked by: #a, #b" (funktioniert in jedem GitLab-Tarif) plus ein "related"-Link zwischen den Issues.
+# Tickets bekommen bewusst kein Label "factory": die Factory bearbeitet nur das Spec-Issue.
+#
+#   factory-ticket create --title "<titel>" --body-file <datei> [--blocked-by 12,13]   legt ein Ticket zu $ISSUE an, gibt "<iid> <url>" aus
+#   factory-ticket list                                                                  listet die Tickets zu $ISSUE: "<iid> <opened|closed> <titel> [blocked by …]"
+set -euo pipefail
+CMD="${1:-}"; shift || true
+: "${REPO:?}" "${ISSUE:?}"
+TITLE=""; BODY_FILE=""; BLOCKED=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --title) TITLE="$2"; shift 2 ;;
+    --body-file) BODY_FILE="$2"; shift 2 ;;
+    --blocked-by) BLOCKED="$2"; shift 2 ;;
+    *) echo "Unbekannte Option: $1" >&2; exit 2 ;;
+  esac
+done
+
+# Alle Tickets dieser Spec (offen und geschlossen)
+tickets() {
+  factory-api GET "projects/:repo/issues?labels=factory-ticket&state=all&per_page=100" \
+    | jq -c --arg p "Parent: #$ISSUE" '.[] | select(((.description // "") | split("\n")[0]) == $p)'
+}
+
+case "$CMD" in
+  list)
+    tickets | jq -r '((.description // "") | split("\n") | map(select(startswith("Blocked by: "))) | .[0] // "") as $b
+      | "\(.iid) \(.state) \(.title)" + (if $b != "" then " [" + ($b | sub("^Blocked by: "; "blocked by ")) + "]" else "" end)'
+    ;;
+  create)
+    [ -n "$TITLE" ] && [ -n "$BODY_FILE" ] && [ -f "$BODY_FILE" ] || { echo "create braucht --title und --body-file" >&2; exit 2; }
+    HEAD="Parent: #$ISSUE"
+    if [ -n "$BLOCKED" ]; then
+      REFS=$(tr ',' '\n' <<<"$BLOCKED" | sed -E 's/[[:space:]#]//g; /^$/d; s/^/#/' | paste -sd, - | sed 's/,/, /g')
+      HEAD="$HEAD"$'\n'"Blocked by: $REFS"
+    fi
+    RESP=$( { printf '%s\n\n' "$HEAD"; cat "$BODY_FILE"; } \
+      | jq -Rs --arg t "$TITLE" '{title:$t, description:., labels:"factory-ticket"}' \
+      | factory-api POST "projects/:repo/issues" @-)
+    IID=$(jq -r .iid <<<"$RESP")
+    # Verknüpfungen (related) sind eine Hilfe in der Oberfläche, der Text oben ist maßgeblich
+    PID=$(factory-api GET "projects/:repo" | jq -r .id)
+    for T in "$ISSUE" $(tr ',' ' ' <<<"$BLOCKED" | tr -d '#'); do
+      jq -n --argjson p "$PID" --argjson i "$T" '{target_project_id:$p, target_issue_iid:$i}' \
+        | factory-api POST "projects/:repo/issues/$IID/links" @- >/dev/null 2>&1 || true
+    done
+    echo "$IID $(jq -r .web_url <<<"$RESP")"
+    ;;
+  *) echo "Aufruf: factory-ticket create|list ..." >&2; exit 2 ;;
+esac

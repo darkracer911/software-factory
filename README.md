@@ -21,7 +21,7 @@ Bugs gehen auch ohne Spec: Issue mit Label `factory` anlegen und beschreiben, wa
 
 > 🚧 Erste Version, in aktiver Entwicklung.
 
-> 🧩 **Optional: Matt Pococks Workflow.** Die Anleitung und der Umbau-Patch in [docs/pocock-workflow.md](docs/pocock-workflow.md) stammen noch aus der GitHub-Version und sind **noch nicht auf GitLab portiert** (der Patch passt nicht mehr auf diesen Stand).
+> 🧩 **Optional: Matt Pococks Workflow.** Die Factory kann auch nach dem Entwicklungsworkflow und mit den Skills von [Matt Pocock](https://github.com/mattpocock/skills) arbeiten (`/grill-with-docs` → `/to-spec` lokal, Tickets, Umsetzung und Review auf dem Server). Umschalten per Config (`"workflow": "pocock"`). Anleitung: **[docs/pocock-workflow.md](docs/pocock-workflow.md)**
 
 ## So funktioniert es
 
@@ -44,7 +44,7 @@ Eigener Docker-Container pro Issue
 ```
 
 - **Runner** (`runner/`): kleiner Dienst auf dem Server. Holt Issues über die GitLab REST API, startet Container, setzt Status-Labels und richtet das Issue Board ein. Schreibt selbst keinen Code.
-- **Job-Image** (`image/`): Claude Code, git, Node, Chromium (für Tests und Screenshots) und kleine Werkzeuge für die GitLab-API (`factory-api`, `factory-mr`, `factory-report`).
+- **Job-Image** (`image/`): Claude Code, git, Node, Chromium (für Tests und Screenshots) und kleine Werkzeuge für die GitLab-API (`factory-api`, `factory-mr`, `factory-ticket`, `factory-report`).
 - **Playbook** (`playbooks/factory.md`): die festen Regeln für jeden Lauf. Stages melden, bei Unklarheit fragen statt raten, Pflicht-Checks, nie selbst mergen.
 - **Workflow** (`workflows/starter-kit/`): wie entwickelt wird. Standard ist der Workflow aus dem [AI Coding Starter Kit](https://github.com/AlexPEClub/ai-coding-starter-kit): `architecture → build → qa` auf Basis deiner Spec, mit getrennten Dateien pro Feature (`spec.md`, `design.md`, `qa-report.md`). Austauschbar, siehe [workflow.md](workflows/starter-kit/workflow.md).
 - **Stack-Packs** (`workflows/starter-kit/stacks/`): Regeln für einen bestimmten Stack (z. B. `nextjs`, `supabase`). Welche gelten, steht in `docs/stack.md` des Projekts. Die Factory ist stack-unabhängig.
